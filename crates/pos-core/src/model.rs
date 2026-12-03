@@ -34,6 +34,9 @@ pub struct Category {
     pub sort_order: i64,
     /// 停用的分類不會出現在點單區，但歷史交易仍可查詢。
     pub active: bool,
+    /// 此分類的品項可套用 6 入／12 入盒價（甜甜圈、夾心貝、蛋糕、期間限定）。
+    #[serde(default)]
+    pub boxable: bool,
 }
 
 /// 新增或修改分類時前端送來的資料；`id` 為 `None` 表示新增。
@@ -45,6 +48,8 @@ pub struct CategoryInput {
     pub color: String,
     pub sort_order: i64,
     pub active: bool,
+    #[serde(default)]
+    pub boxable: bool,
 }
 
 /// 商品（點單區下方的品項按鍵）。
@@ -63,6 +68,26 @@ pub struct Product {
     pub combo_size: i64,
     /// 組合商品可挑選的品項來源分類。
     pub combo_category_ids: Vec<i64>,
+    /// 原味：可使用「全原味盒」價格。
+    #[serde(default)]
+    pub is_plain: bool,
+    /// 分類內的小標題，例如飲品的「咖啡」「茶類」。
+    #[serde(default)]
+    pub group: String,
+    /// 規格（冰熱、大小杯）。有規格時點選商品會先選規格，售價以規格為準。
+    #[serde(default)]
+    pub variants: Vec<Variant>,
+}
+
+/// 商品規格，例如「冰 L $90」。溫度或尺寸可留空。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Variant {
+    #[serde(default)]
+    pub temp: String,
+    #[serde(default)]
+    pub size: String,
+    pub price: i64,
 }
 
 /// 新增或修改商品時前端送來的資料；`id` 為 `None` 表示新增。
@@ -78,6 +103,12 @@ pub struct ProductInput {
     pub active: bool,
     pub combo_size: i64,
     pub combo_category_ids: Vec<i64>,
+    #[serde(default)]
+    pub is_plain: bool,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub variants: Vec<Variant>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +116,104 @@ pub struct ProductInput {
 pub struct Catalog {
     pub categories: Vec<Category>,
     pub products: Vec<Product>,
+}
+
+/// 一種盒子的價格，例如 6 入：綜合 $260、全原味 $220。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxPrice {
+    pub size: i64,
+    /// 綜合盒價格（以基準價計，高於基準價的品項補差價）。
+    pub price: i64,
+    /// 全原味盒價格。
+    pub plain_price: i64,
+}
+
+/// 盒裝計價規則（可在「系統設定」調整）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxRules {
+    /// 基準價：綜合盒以此價格計算，高於此價的品項補差價。
+    pub tier_price: i64,
+    pub boxes: Vec<BoxPrice>,
+    /// 代表「三入盒」的包材商品；購物車中的數量＝三入盒個數。
+    #[serde(default)]
+    pub three_box_product_id: Option<i64>,
+}
+
+impl Default for BoxRules {
+    fn default() -> Self {
+        Self {
+            tier_price: 47,
+            boxes: vec![
+                BoxPrice {
+                    size: 12,
+                    price: 460,
+                    plain_price: 400,
+                },
+                BoxPrice {
+                    size: 6,
+                    price: 260,
+                    plain_price: 220,
+                },
+            ],
+            three_box_product_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackingMode {
+    /// 自動找出最優惠的裝法。
+    #[default]
+    Auto,
+    /// 依指定的盒數計算，其餘散裝。
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxCount {
+    pub size: i64,
+    pub count: i64,
+}
+
+/// 裝盒方式。三入盒個數不在這裡，以購物車中「三入盒」包材的數量為準。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Packing {
+    #[serde(default)]
+    pub mode: PackingMode,
+    #[serde(default)]
+    pub counts: Vec<BoxCount>,
+}
+
+/// 一個盒子的計價結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxResult {
+    pub size: i64,
+    /// `mixed` 綜合、`plain` 全原味、`three` 三入盒（散裝價）。
+    pub kind: String,
+    /// 盒內品項實收金額。
+    pub price: i64,
+    /// 盒內品項原價合計。
+    pub original: i64,
+    pub discount: i64,
+    pub items: Vec<ComboComponent>,
+}
+
+/// 整筆交易的盒裝計價結果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackPlan {
+    pub boxes: Vec<BoxResult>,
+    pub loose_qty: i64,
+    pub eligible_qty: i64,
+    pub original: i64,
+    pub charged: i64,
+    pub discount: i64,
 }
 
 /// 組合商品內挑選的單一品項（每一份的內容）。
@@ -123,9 +252,11 @@ pub struct DraftLine {
 #[serde(rename_all = "camelCase")]
 pub struct OrderDraft {
     pub lines: Vec<DraftLine>,
-    /// 整筆折扣金額（元），在各項小計之後扣除。
+    /// 整筆折扣金額（元），在各項小計與盒裝優惠之後扣除。
     #[serde(default)]
     pub order_discount: i64,
+    #[serde(default)]
+    pub packing: Packing,
     /// 銷售方式代碼，例如 `takeout`、`ubereats`、`foodpanda`。
     pub channel: String,
     /// 付款方式代碼，例如 `cash`、`card`、`mall`。
@@ -202,13 +333,17 @@ pub struct Transaction {
     pub subtotal: i64,
     /// 各項折扣與招待合計（不含整筆折扣）。
     pub line_discount: i64,
+    /// 盒裝優惠合計。
+    pub box_discount: i64,
     pub order_discount: i64,
-    /// 全部折扣 = 各項折扣 + 整筆折扣。
+    /// 全部折扣 = 各項折扣 + 盒裝優惠 + 整筆折扣。
     pub discount_total: i64,
     /// 應收金額。
     pub total: i64,
     pub item_qty: i64,
     pub lines: Vec<TxnLine>,
+    pub packing: Packing,
+    pub boxes: Vec<BoxResult>,
     pub void_reason: String,
     pub edit_count: i64,
 }
@@ -258,9 +393,10 @@ pub struct DailySummary {
     pub discount_total: i64,
     pub total: i64,
     pub comp_qty: i64,
+    pub box_discount: i64,
+    /// 盒子使用數量：key 例如 `12-mixed`、`6-plain`、`3-three`；amount 為優惠金額。
+    pub box_usage: Vec<SummaryBucket>,
     pub by_channel: Vec<SummaryBucket>,
     pub by_payment: Vec<SummaryBucket>,
     pub products: Vec<ProductSales>,
-    /// 組合商品內挑選的品項數量（例如 6 入盒裡各口味的件數），金額為 0。
-    pub combo_items: Vec<ProductSales>,
 }

@@ -1,65 +1,180 @@
-//! 第一次啟動時放入的範例商品，方便直接試用。
-//! 正式使用前請到「商品設定」修改或停用。
+//! 第一次啟動時建立的商品資料（依門市菜單）。之後可在「商品設定」修改。
 
 use crate::error::Result;
-use crate::model::{CategoryInput, ProductInput};
+use crate::model::{BoxRules, CategoryInput, ProductInput, Variant};
 use crate::store::Store;
 
+/// 飲品規格：(溫度, 尺寸, 價格)
+type V = (&'static str, &'static str, i64);
+
+fn hot_iced(m: i64, l: i64) -> Vec<V> {
+    vec![
+        ("熱", "M", m),
+        ("熱", "L", l),
+        ("冰", "M", m),
+        ("冰", "L", l),
+    ]
+}
+
 pub(crate) fn insert_sample_catalog(store: &mut Store) -> Result<()> {
+    // (名稱, 顏色, 可裝盒)
     let categories = [
-        ("Ring", "#c0504d"),
-        ("Shell", "#c0504d"),
-        ("Cake", "#c0504d"),
-        ("Mini", "#8064a2"),
-        ("禮盒", "#d17a22"),
-        ("飲品", "#4f81bd"),
+        ("甜甜圈", "#c0504d", true),
+        ("夾心貝", "#d17a22", true),
+        ("蛋糕", "#b8860b", true),
+        ("期間限定", "#2e8b57", true),
+        ("飲品", "#4f81bd", false),
+        ("包材", "#6b7280", false),
+        ("物販品", "#8064a2", false),
+        ("贈品", "#b0507f", false),
     ];
     let mut ids = Vec::new();
-    for (i, (name, color)) in categories.iter().enumerate() {
+    for (i, (name, color, boxable)) in categories.iter().enumerate() {
         let c = store.save_category(&CategoryInput {
             id: None,
             name: name.to_string(),
             color: color.to_string(),
             sort_order: i as i64,
             active: true,
+            boxable: *boxable,
         })?;
         ids.push(c.id);
     }
-    let (ring, shell, cake, mini, gift, drink) = (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]);
+    let (donut, shell, cake, limited, drink, pack, _goods, gift) = (
+        ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7],
+    );
 
-    // (分類, 品名, 售價, 組合件數, 組合可挑選分類)
-    let products: &[(i64, &str, i64, i64, &[i64])] = &[
-        (ring, "原味糖霜", 45, 0, &[]),
-        (ring, "巧克力", 50, 0, &[]),
-        (ring, "草莓", 50, 0, &[]),
-        (ring, "抹茶", 55, 0, &[]),
-        (ring, "肉桂糖", 45, 0, &[]),
-        (shell, "卡士達", 55, 0, &[]),
-        (shell, "巧克力奶油", 55, 0, &[]),
-        (shell, "覆盆子果醬", 55, 0, &[]),
-        (cake, "經典蛋糕", 50, 0, &[]),
-        (cake, "藍莓蛋糕", 55, 0, &[]),
-        (mini, "迷你原味", 25, 0, &[]),
-        (mini, "迷你巧克力", 28, 0, &[]),
-        (gift, "原味6入盒", 240, 0, &[]),
-        (gift, "綜合6入盒", 300, 6, &[ring, shell, cake]),
-        (gift, "綜合12入盒", 560, 12, &[ring, shell, cake]),
-        (gift, "迷你12入盒", 280, 12, &[mini]),
-        (drink, "美式咖啡", 60, 0, &[]),
-        (drink, "拿鐵", 80, 0, &[]),
-    ];
-    for (i, (cat, name, price, combo_size, sources)) in products.iter().enumerate() {
-        store.save_product(&ProductInput {
-            id: None,
-            category_id: *cat,
-            name: name.to_string(),
-            price: *price,
-            color: None,
-            sort_order: i as i64,
-            active: true,
-            combo_size: *combo_size,
-            combo_category_ids: sources.to_vec(),
-        })?;
+    let mut order = 0;
+    let mut add =
+        |category_id: i64, name: &str, price: i64, plain: bool, group: &str, variants: Vec<V>| {
+            order += 1;
+            store.save_product(&ProductInput {
+                id: None,
+                category_id,
+                name: name.to_string(),
+                price,
+                color: None,
+                sort_order: order,
+                active: true,
+                combo_size: 0,
+                combo_category_ids: vec![],
+                is_plain: plain,
+                group: group.to_string(),
+                variants: variants
+                    .into_iter()
+                    .map(|(t, s, p)| Variant {
+                        temp: t.to_string(),
+                        size: s.to_string(),
+                        price: p,
+                    })
+                    .collect(),
+            })
+        };
+
+    // 甜甜圈
+    add(donut, "原味糖霜甜甜圈", 42, true, "", vec![])?;
+    for name in [
+        "繽紛巧克力甜甜圈",
+        "繽紛草莓甜甜圈",
+        "海鹽焦糖甜甜圈",
+        "杏仁白巧克力甜甜圈",
+        "花生糖霜甜甜圈",
+        "抹茶甜甜圈",
+        "草莓糖霜甜甜圈",
+        "巧克力糖霜甜甜圈",
+        "肉桂糖甜甜圈",
+    ] {
+        add(donut, name, 47, false, "", vec![])?;
     }
+    add(donut, "可可餅乾甜甜圈", 57, false, "", vec![])?;
+    add(donut, "榛果脆脆甜甜圈", 57, false, "", vec![])?;
+
+    // 夾心貝
+    for name in ["微笑檸檬夾心貝", "紐約起士夾心貝", "糖霜草莓夾心貝"] {
+        add(shell, name, 57, false, "", vec![])?;
+    }
+
+    // 蛋糕
+    add(cake, "香草糖霜蛋糕", 47, false, "", vec![])?;
+    for name in ["醇黑巧克力糖霜蛋糕", "核桃巧克力蛋糕", "靜岡抹茶蛋糕"] {
+        add(cake, name, 57, false, "", vec![])?;
+    }
+
+    // 期間限定
+    for name in ["巧克力雪人", "莓好聖誕老人", "焦糖麋鹿", "開心果聖誕樹"] {
+        add(limited, name, 60, false, "", vec![])?;
+    }
+
+    // 飲品
+    add(drink, "美式咖啡", 0, false, "咖啡", hot_iced(75, 90))?;
+    add(drink, "拿鐵", 0, false, "咖啡", hot_iced(95, 110))?;
+    add(drink, "焦糖瑪琪朵", 0, false, "咖啡", hot_iced(110, 125))?;
+    add(drink, "摩卡", 0, false, "咖啡", hot_iced(110, 125))?;
+    add(
+        drink,
+        "卡布奇諾",
+        0,
+        false,
+        "咖啡",
+        vec![("熱", "M", 95), ("熱", "L", 110)],
+    )?;
+    add(
+        drink,
+        "可可餅乾冰沙",
+        0,
+        false,
+        "冰沙",
+        vec![("", "M", 105), ("", "L", 125)],
+    )?;
+    add(
+        drink,
+        "綜合野莓冰沙",
+        0,
+        false,
+        "冰沙",
+        vec![("", "M", 105), ("", "L", 125)],
+    )?;
+    add(
+        drink,
+        "蜜香紅茶",
+        0,
+        false,
+        "茶類",
+        vec![("熱", "L", 85), ("冰", "L", 85)],
+    )?;
+    add(drink, "鮮奶茶", 0, false, "茶類", hot_iced(105, 120))?;
+    add(drink, "水果茶", 0, false, "茶類", vec![("熱", "L", 100)])?;
+    add(
+        drink,
+        "經典熱巧克力",
+        0,
+        false,
+        "其他",
+        vec![("熱", "M", 110), ("熱", "L", 125)],
+    )?;
+    add(
+        drink,
+        "牛奶",
+        0,
+        false,
+        "其他",
+        vec![("熱", "M", 90), ("冰", "M", 90)],
+    )?;
+
+    // 包材
+    add(pack, "2入袋", 1, false, "", vec![])?;
+    add(pack, "6入袋", 3, false, "", vec![])?;
+    add(pack, "12入袋", 5, false, "", vec![])?;
+    add(pack, "單顆紙袋", 1, false, "", vec![])?;
+    let three_box = add(pack, "三入盒", 20, false, "", vec![])?;
+
+    // 贈品
+    add(gift, "Line禮物", 5, false, "", vec![])?;
+    add(gift, "第三方票券", 1, false, "", vec![])?;
+
+    store.save_box_rules(&BoxRules {
+        three_box_product_id: Some(three_box.id),
+        ..BoxRules::default()
+    })?;
     Ok(())
 }

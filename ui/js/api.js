@@ -17,6 +17,7 @@ async function call(cmd, args = {}) {
 export const api = {
   bootstrap: () => call('bootstrap'),
   saveSettings: (settings) => call('save_settings', { settings }),
+  saveBoxRules: (rules) => call('save_box_rules', { rules }),
   saveCategory: (input) => call('save_category', { input }),
   saveProduct: (input) => call('save_product', { input }),
   checkout: (draft) => call('checkout', { draft }),

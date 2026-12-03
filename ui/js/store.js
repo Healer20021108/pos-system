@@ -3,17 +3,22 @@
 
 import { MAX_QTY, CHANNELS } from './config.js';
 import { uid } from './util.js';
+import { computeCart, AUTO_PACKING } from './calc.js';
 
 const CART_KEY = 'pos-cart-v1';
 
 export const state = {
   settings: { storeName: '', posNo: '', cashier: '' },
   catalog: { categories: [], products: [] },
+  /** 盒裝價格規則（商品／系統設定 → 系統） */
+  boxRules: { tierPrice: 47, boxes: [], threeBoxProductId: null },
   dataDir: '',
   activeCategoryId: null,
   lines: [],
   selected: null,
   orderDiscount: null,
+  /** 裝盒設定：auto＝自動找最優惠；manual＝依指定的盒數 */
+  packing: { ...AUTO_PACKING },
   channel: CHANNELS[0].code,
   lastPayment: localStorage.getItem('pos-last-payment') || 'cash',
   /** 正在修改的交易（null 表示一般結帳） */
@@ -31,9 +36,9 @@ export function emit() {
 }
 
 function persist() {
-  const { lines, orderDiscount, channel, editing } = state;
+  const { lines, orderDiscount, packing, channel, editing } = state;
   if (!lines.length && !editing) localStorage.removeItem(CART_KEY);
-  else localStorage.setItem(CART_KEY, JSON.stringify({ lines, orderDiscount, channel, editing }));
+  else localStorage.setItem(CART_KEY, JSON.stringify({ lines, orderDiscount, packing, channel, editing }));
 }
 
 /** 啟動時恢復上次未完成的交易，回傳是否有恢復 */
@@ -44,6 +49,7 @@ export function restoreCart() {
     Object.assign(state, {
       lines: saved.lines || [],
       orderDiscount: saved.orderDiscount || null,
+      packing: saved.packing?.mode ? saved.packing : { ...AUTO_PACKING },
       channel: saved.channel || state.channel,
       editing: saved.editing || null,
     });
@@ -62,18 +68,43 @@ export const productsOf = (catId) =>
   state.catalog.products.filter((p) => p.active && p.categoryId === catId);
 export const productColor = (p) => p.color || categoryById(p.categoryId)?.color || '#6b7280';
 
+/** 盒裝計價需要的商品資訊（與 Rust 端 Store::pricing_context 相同） */
+export function pricingContext() {
+  const cats = new Set(state.catalog.categories.filter((c) => c.boxable).map((c) => c.id));
+  const boxable = new Map();
+  let plainPrice = null;
+  for (const p of state.catalog.products) {
+    if (!cats.has(p.categoryId) || p.variants?.length || p.comboSize > 0) continue;
+    boxable.set(p.id, !!p.isPlain);
+    if (p.isPlain && p.active && plainPrice == null) plainPrice = p.price;
+  }
+  return { rules: state.boxRules, boxable, plainPrice };
+}
+
+/** 依目前狀態計算整筆金額（含盒裝優惠） */
+export const currentCart = (orderDiscount = state.orderDiscount) =>
+  computeCart(state.lines, orderDiscount, { packing: state.packing, ctx: pricingContext() });
+
+/** 飲品規格的品名，例如「拿鐵（冰・L）」 */
+export function variantName(p, v) {
+  const spec = [v.temp, v.size].filter(Boolean).join('・');
+  return spec ? `${p.name}（${spec}）` : p.name;
+}
+
 function clampQty(q) { return Math.max(1, Math.min(MAX_QTY, q)); }
 
-/** 加入一般商品。相同商品（無折扣、非招待）會合併數量。回傳錯誤訊息或 null。 */
-export function addProduct(p, qty = 1) {
-  const same = state.lines.find((l) =>
-    l.productId === p.id && !l.comboSize && !l.isComp && !l.discount && l.unitPrice === p.price);
+/** 加入商品（飲品需指定規格）。相同品項（無折扣、非招待）會合併數量。回傳錯誤訊息或 null。 */
+export function addProduct(p, qty = 1, variant = null) {
+  const name = variant ? variantName(p, variant) : p.name;
+  const price = variant ? variant.price : p.price;
+  const same = state.lines.find((l) => l.productId === p.id && l.name === name && l.unitPrice === price &&
+    !l.comboSize && !l.isComp && !l.discount);
   if (same) {
     if (same.qty + qty > MAX_QTY) return `數量不可超過 ${MAX_QTY}`;
     same.qty += qty;
     select(same.uid, true);
   } else {
-    const line = { uid: uid(), productId: p.id, name: p.name, unitPrice: p.price, qty: clampQty(qty),
+    const line = { uid: uid(), productId: p.id, name, unitPrice: price, qty: clampQty(qty),
       discount: null, isComp: false, comboSize: 0, components: [] };
     state.lines.push(line);
     select(line.uid, true);
@@ -82,21 +113,40 @@ export function addProduct(p, qty = 1) {
   return null;
 }
 
-/** 加入組合商品（已挑好內容） */
-export function addCombo(p, components, qty = 1) {
-  const line = { uid: uid(), productId: p.id, name: p.name, unitPrice: p.price, qty: clampQty(qty),
-    discount: null, isComp: false, comboSize: p.comboSize, components };
-  state.lines.push(line);
-  select(line.uid, true);
-  emit();
+/** 目前「包材 → 三入盒」的總數 */
+export function threeBoxQty() {
+  const id = state.boxRules.threeBoxProductId;
+  return state.lines.filter((l) => l.productId === id).reduce((s, l) => s + l.qty, 0);
 }
 
-export function setComponents(lineUid, components) {
-  const l = state.lines.find((x) => x.uid === lineUid);
-  if (!l) return;
-  l.components = components;
-  select(l.uid, true);
+/** 設定裝盒方式；三入盒的數量會同步到「包材 → 三入盒」品項。回傳錯誤訊息或 null。 */
+export function setPacking(packing, threeBoxes = threeBoxQty()) {
+  const id = state.boxRules.threeBoxProductId;
+  const current = threeBoxQty();
+  if (threeBoxes !== current) {
+    const p = productById(id);
+    if (!p) return '尚未設定三入盒商品，請到「商品／系統設定 → 系統」設定';
+    // 只調整一般的三入盒明細（招待或打折的保持不變）
+    let line = state.lines.find((l) => l.productId === id && !l.isComp && !l.discount);
+    const others = current - (line?.qty ?? 0);
+    const target = threeBoxes - others;
+    if (target > MAX_QTY) return `數量不可超過 ${MAX_QTY}`;
+    if (target <= 0) {
+      if (line) state.lines.splice(state.lines.indexOf(line), 1);
+    } else if (line) {
+      line.qty = target;
+    } else {
+      line = { uid: uid(), productId: p.id, name: p.name, unitPrice: p.price, qty: target,
+        discount: null, isComp: false, comboSize: 0, components: [] };
+      state.lines.push(line);
+    }
+    if (line && target > 0) select(line.uid, true);
+  }
+  state.packing = packing.mode === 'manual'
+    ? { mode: 'manual', counts: packing.counts.filter((c) => c.count > 0).map((c) => ({ size: c.size, count: c.count })) }
+    : { ...AUTO_PACKING };
   emit();
+  return null;
 }
 
 export function select(lineUid, flash = false) {
@@ -139,7 +189,10 @@ export function removeSelected() {
   const [removed] = state.lines.splice(i, 1);
   const neighbour = state.lines[i] || state.lines[i - 1];
   state.selected = neighbour?.uid ?? null;
-  if (!state.lines.length) state.orderDiscount = null;
+  if (!state.lines.length) {
+    state.orderDiscount = null;
+    state.packing = { ...AUTO_PACKING };
+  }
   emit();
   return { removed, index: i };
 }
@@ -168,6 +221,17 @@ export function setLineDiscount(spec) {
   emit();
 }
 
+/** 只對選取品項中的 n 個打折：拆成另一筆明細。回傳新明細。 */
+export function splitSelected(n) {
+  const l = selectedLine();
+  if (!l || n >= l.qty) return l;
+  l.qty -= n;
+  const part = { ...l, uid: uid(), qty: n, components: [...(l.components || [])] };
+  state.lines.splice(state.lines.indexOf(l) + 1, 0, part);
+  select(part.uid, true);
+  return part;
+}
+
 export function setOrderDiscount(spec) {
   state.orderDiscount = spec;
   emit();
@@ -188,6 +252,7 @@ export function resetCart() {
   state.lines = [];
   state.selected = null;
   state.orderDiscount = null;
+  state.packing = { ...AUTO_PACKING };
   state.editing = null;
   state.channel = CHANNELS[0].code;
   emit();
@@ -207,6 +272,9 @@ export function loadForEdit(t) {
     components: l.components,
   }));
   state.orderDiscount = t.orderDiscount > 0 ? { kind: 'amount', value: t.orderDiscount } : null;
+  state.packing = t.packing?.mode === 'manual'
+    ? { mode: 'manual', counts: (t.packing.counts || []).map((c) => ({ ...c })) }
+    : { ...AUTO_PACKING };
   state.channel = t.channel;
   state.editing = { id: t.id, txnNo: t.txnNo, total: t.total, payment: t.payment, refNo: t.refNo, note: t.note };
   state.selected = state.lines[0]?.uid ?? null;

@@ -51,14 +51,16 @@
             <div class="cart-empty" id="cart-empty">
               <div class="cart-empty-icon">🛒</div>
               <div>點選右側商品開始點單</div>
-              <div class="hint">小技巧：先按數字再點商品，可一次加入多個</div>
+              <div class="hint">甜甜圈一顆一顆點即可，系統會自動套用最優惠的盒裝價格</div>
             </div>
           </div>
+          <div class="box-hint" id="box-hint" hidden></div>
           <div class="cart-tools">
             <button class="tool" id="btn-prev" title="上一項（↑）">▲ 上一項</button>
             <button class="tool" id="btn-next" title="下一項（↓）">▼ 下一項</button>
             <button class="tool tool-qty" id="btn-minus" title="數量 −1（−）">－</button>
             <button class="tool tool-qty" id="btn-plus" title="數量 +1（+）">＋</button>
+            <button class="packing-tag" id="packing-tag" hidden></button>
             <div class="order-discount" id="order-discount-tag" hidden></div>
           </div>
           <div class="totals">
@@ -76,7 +78,7 @@
             <button class="fn danger" id="fn-clear"><span class="fn-icon">🗑</span>清除交易</button>
             <button class="fn" id="fn-discount"><span class="fn-icon">％</span>折扣</button>
             <button class="fn" id="fn-comp"><span class="fn-icon">🎁</span>招待</button>
-            <button class="fn" id="fn-combo"><span class="fn-icon">▦</span>組合設定</button>
+            <button class="fn" id="fn-box" title="自動盒裝優惠；客人要求特定裝法時調整盒數"><span class="fn-icon">📦</span>裝盒</button>
             <button class="fn checkout" id="fn-checkout"><span id="checkout-label">結帳</span><small id="checkout-sub">Enter</small></button>
           </div>
           <div class="numpad">

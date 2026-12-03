@@ -4,6 +4,7 @@ import { h, money, minus, dollars, todayStr, shiftDate, weekday, componentsText 
 import { openModal, btn, reasonDialog, confirmDialog, toast } from './ui.js';
 import { api } from './api.js';
 import { CHANNELS, PAYMENTS, VOID_REASONS, label } from './config.js';
+import { boxLabel, boxKeyLabel } from './boxes.js';
 
 const ACTION_TEXT = { create: '建立', update: '修改', void: '刪除', restore: '還原' };
 
@@ -155,9 +156,11 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
           t.note ? [h('span', {}, '備註'), h('div', {}, t.note)] : null,
         ),
         linesTable(t),
+        boxesTable(t),
         h('div', { class: 'detail-total' },
           h('span', {}, `原價 ${money(t.subtotal)}`),
           t.discountTotal ? h('span', { style: { color: 'var(--danger)' } }, `折扣 -${money(t.discountTotal)}`) : null,
+          t.boxDiscount ? h('span', { class: 'muted' }, `（含盒裝優惠 ${money(t.boxDiscount)}）`) : null,
           t.orderDiscount ? h('span', { class: 'muted' }, `（含整筆折扣 ${money(t.orderDiscount)}）`) : null,
           h('span', {}, '應收 ', h('b', {}, dollars(t.total))),
         ),
@@ -240,6 +243,20 @@ function linesTable(t) {
   );
 }
 
+function boxesTable(t) {
+  if (!t.boxes?.length) return null;
+  return h('table', { class: 'detail-lines' },
+    h('thead', {}, h('tr', {},
+      h('th', {}, t.packing?.mode === 'manual' ? '盒裝（指定盒數）' : '盒裝（自動最優惠）'),
+      h('th', { class: 'num' }, '盒價'), h('th', { class: 'num' }, '優惠'))),
+    h('tbody', {}, t.boxes.map((b) => h('tr', {},
+      h('td', {}, `📦 ${boxLabel(b)}`, h('span', { class: 'items-sum' }, componentsText(b.items))),
+      h('td', { class: 'num' }, money(b.price)),
+      h('td', { class: 'num', style: { color: 'var(--danger)' } }, b.discount ? `-${money(b.discount)}` : ''),
+    ))),
+  );
+}
+
 function renderReport(s) {
   const bucketTable = (rows, list) => h('table', { class: 'detail-lines' },
     h('thead', {}, h('tr', {}, h('th', {}, '項目'), h('th', { class: 'num' }, '筆數'), h('th', { class: 'num' }, '金額'))),
@@ -252,13 +269,14 @@ function renderReport(s) {
       h('div', { class: 'report-card' }, h('h4', {}, '依銷售方式'), bucketTable(s.byChannel, CHANNELS)),
       h('div', { class: 'report-card' }, h('h4', {}, '依付款方式'), bucketTable(s.byPayment, PAYMENTS))),
     h('div', { class: 'report-card' },
-      h('h4', {}, '組合內容統計（禮盒內各品項件數）'),
+      h('h4', {}, `盒裝使用（盒裝優惠共 ${dollars(s.boxDiscount)}）`),
       h('table', { class: 'detail-lines' },
-        h('thead', {}, h('tr', {}, h('th', {}, '品名'), h('th', { class: 'num' }, '件數'), h('th', { class: 'num' }, '其中招待'))),
-        h('tbody', {}, s.comboItems.length ? s.comboItems.map((p) => h('tr', {},
-          h('td', {}, p.name), h('td', { class: 'num' }, p.qty), h('td', { class: 'num' }, p.compQty || ''),
+        h('thead', {}, h('tr', {}, h('th', {}, '盒型'), h('th', { class: 'num' }, '盒數'), h('th', { class: 'num' }, '優惠金額'))),
+        h('tbody', {}, s.boxUsage.length ? s.boxUsage.map((b) => h('tr', {},
+          h('td', {}, boxKeyLabel(b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
         )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))),
-      )),
+      ),
+      h('div', { class: 'help', style: { marginTop: '8px' } }, '三入盒的盒費記在「包材 → 三入盒」品項中')),
     h('div', { class: 'report-card' },
       h('h4', {}, `商品銷售排行（招待共 ${s.compQty} 件）`),
       h('table', { class: 'detail-lines' },

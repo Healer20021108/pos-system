@@ -5,8 +5,8 @@ use std::sync::Mutex;
 
 use chrono::Local;
 use pos_core::{
-    AuditEntry, Catalog, Category, CategoryInput, DailySummary, OrderDraft, Product, ProductInput,
-    Settings, Store, Transaction,
+    AuditEntry, BoxRules, Catalog, Category, CategoryInput, DailySummary, OrderDraft, Product,
+    ProductInput, Settings, Store, Transaction,
 };
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -41,6 +41,7 @@ fn now() -> chrono::NaiveDateTime {
 struct Bootstrap {
     settings: Settings,
     catalog: Catalog,
+    box_rules: BoxRules,
     today: String,
     data_dir: String,
 }
@@ -52,6 +53,7 @@ fn bootstrap(state: State<'_, AppState>) -> CmdResult<Bootstrap> {
         Ok(Bootstrap {
             settings: s.settings()?,
             catalog: s.catalog()?,
+            box_rules: s.box_rules()?,
             today: Local::now().format("%Y-%m-%d").to_string(),
             data_dir,
         })
@@ -61,6 +63,11 @@ fn bootstrap(state: State<'_, AppState>) -> CmdResult<Bootstrap> {
 #[tauri::command]
 fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<Settings> {
     with_store(&state, |s| s.save_settings(&settings))
+}
+
+#[tauri::command]
+fn save_box_rules(state: State<'_, AppState>, rules: BoxRules) -> CmdResult<BoxRules> {
+    with_store(&state, |s| s.save_box_rules(&rules))
 }
 
 #[tauri::command]
@@ -159,6 +166,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             save_settings,
+            save_box_rules,
             save_category,
             save_product,
             checkout,

@@ -1,6 +1,7 @@
 // 商品／分類／系統設定。
 
 import { h, dollars } from './util.js';
+import { priceRange } from './variant.js';
 import { openModal, btn, confirmDialog, toast } from './ui.js';
 import { api, isDemo } from './api.js';
 import { COLORS } from './config.js';
@@ -52,14 +53,17 @@ export function openSettings({ reload }) {
         onclick: () => choose({ ...p }),
       },
         h('td', {}, h('span', { class: 'dot', style: { background: p.color || catColor(p.categoryId) } }), p.name,
+          p.isPlain ? h('span', { class: 'badge badge-combo' }, '原味') : null,
+          p.variants?.length ? h('span', { class: 'badge badge-warn' }, `${p.variants.length} 種規格`) : null,
           p.comboSize ? h('span', { class: 'badge badge-combo' }, `組合 ${p.comboSize} 件`) : null),
-        h('td', {}, catName(p.categoryId)),
-        h('td', { class: 'num' }, dollars(p.price)),
+        h('td', {}, catName(p.categoryId), p.group ? h('span', { class: 'items-sum' }, p.group) : null),
+        h('td', { class: 'num' }, priceRange(p)),
         h('td', {}, p.active ? '使用中' : h('span', { class: 'badge badge-disc' }, '停用')),
       ))));
     const addBtn = btn('＋ 新增商品', 'btn-blue btn-sm', () => choose({
       id: null, name: '', price: 0, categoryId: ui.filterCat ?? cats()[0]?.id, color: null,
       sortOrder: (prods().at(-1)?.sortOrder ?? 0) + 1, active: true, comboSize: 0, comboCategoryIds: [],
+      isPlain: false, group: '', variants: [],
     }));
     return h('div', { class: 'settings' },
       h('div', { class: 'settings-list' }, h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingRight: '10px' } }, filter, addBtn), table),
@@ -68,50 +72,64 @@ export function openSettings({ reload }) {
   }
 
   function productForm(p) {
+    p.variants = (p.variants || []).map((v) => ({ ...v }));
     const err = h('div', { class: 'error-text' });
     const name = h('input', { class: 'input', value: p.name, maxlength: 30, oninput: markDirty });
     const price = h('input', { class: 'input', value: String(p.price), inputmode: 'numeric', maxlength: 7, oninput: markDirty });
     const sort = h('input', { class: 'input', value: String(p.sortOrder), inputmode: 'numeric', maxlength: 5, oninput: markDirty });
+    const group = h('input', { class: 'input', value: p.group || '', maxlength: 20, placeholder: '選填，例如：咖啡、茶類', oninput: markDirty });
     const active = h('input', { type: 'checkbox', checked: p.active, onchange: markDirty });
-    const isCombo = h('input', { type: 'checkbox', checked: p.comboSize > 0 });
-    const comboSize = h('input', { class: 'input', value: String(p.comboSize || 6), inputmode: 'numeric', maxlength: 3, oninput: markDirty });
-    const comboBox = h('div');
+    const isPlain = h('input', { type: 'checkbox', checked: !!p.isPlain, onchange: markDirty });
     const catSeg = h('div', { class: 'seg' });
     const colorBox = h('div', { class: 'swatches' });
+    const variantBox = h('div');
 
     const renderCats = () => catSeg.replaceChildren(...cats().map((c) =>
       h('button', { class: p.categoryId === c.id ? 'on' : '', onclick: () => { p.categoryId = c.id; markDirty(); renderCats(); renderColors(); } }, c.name)));
     const renderColors = () => colorBox.replaceChildren(
       h('button', { class: `swatch inherit ${p.color ? '' : 'on'}`, onclick: () => { p.color = null; markDirty(); renderColors(); } }, '同分類'),
       ...COLORS.map((c) => h('button', { class: `swatch ${p.color === c ? 'on' : ''}`, style: { background: c }, onclick: () => { p.color = c; markDirty(); renderColors(); }, 'aria-label': c })));
-    const renderCombo = () => comboBox.replaceChildren(isCombo.checked ? h('div', {},
-      h('div', { class: 'field' }, h('label', {}, '每份要挑選幾件'), comboSize),
-      h('div', { class: 'field' }, h('div', { class: 'field-label' }, '可挑選的分類'),
-        h('div', { class: 'check-chips' }, cats().map((c) => {
-          const cb = h('input', { type: 'checkbox', checked: p.comboCategoryIds.includes(c.id), onchange: () => {
-            p.comboCategoryIds = cb.checked ? [...p.comboCategoryIds, c.id] : p.comboCategoryIds.filter((x) => x !== c.id);
-            markDirty();
-          } });
-          return h('label', {}, cb, c.name);
-        })),
-        h('div', { class: 'help' }, '點選此商品時，會請收銀員從這些分類挑選指定件數')),
-    ) : '');
-    isCombo.addEventListener('change', () => { markDirty(); renderCombo(); });
-    renderCats(); renderColors(); renderCombo();
+    const renderVariants = () => {
+      price.disabled = p.variants.length > 0;
+      variantBox.replaceChildren(
+        p.variants.length ? h('table', { class: 'variant-table' },
+          h('thead', {}, h('tr', {}, h('th', {}, '溫度'), h('th', {}, '大小'), h('th', {}, '售價'), h('th', {}, ''))),
+          h('tbody', {}, p.variants.map((v, i) => h('tr', {},
+            h('td', {}, h('div', { class: 'seg seg-sm' }, ['', '熱', '冰'].map((t) =>
+              h('button', { class: v.temp === t ? 'on' : '', onclick: () => { v.temp = t; markDirty(); renderVariants(); } }, t || '不分')))),
+            h('td', {}, h('input', { class: 'input input-sm', value: v.size, maxlength: 10, placeholder: '例：M',
+              oninput: (e) => { v.size = e.target.value.trim(); markDirty(); } })),
+            h('td', {}, h('input', { class: 'input input-sm', value: String(v.price), inputmode: 'numeric', maxlength: 7,
+              oninput: (e) => { v.price = e.target.value.trim(); markDirty(); } })),
+            h('td', {}, btn('刪除', 'btn-sm', () => { p.variants.splice(i, 1); markDirty(); renderVariants(); })),
+          )))) : null,
+        btn('＋ 新增規格', 'btn-sm', () => {
+          const last = p.variants.at(-1);
+          p.variants.push({ temp: last?.temp ?? '', size: '', price: last?.price ?? (Number(price.value) || 0) });
+          markDirty();
+          renderVariants();
+        }),
+        h('div', { class: 'help', style: { marginTop: '6px' } },
+          '有規格的商品（例如飲品）點選後會請收銀員選溫度與大小；只會顯示有設定的組合。有規格的商品不列入盒裝。'),
+      );
+    };
+    renderCats(); renderColors(); renderVariants();
 
     async function save() {
       const priceN = Number(price.value);
       const sortN = Number(sort.value || 0);
-      const sizeN = isCombo.checked ? Number(comboSize.value) : 0;
       if (!name.value.trim()) { err.textContent = '請輸入商品名稱'; name.focus(); return; }
-      if (!Number.isInteger(priceN) || priceN < 0) { err.textContent = '售價請輸入 0 以上的整數'; price.focus(); return; }
+      const variants = p.variants.map((v) => ({ temp: v.temp, size: String(v.size).trim(), price: Number(v.price) }));
+      if (!variants.length && (!Number.isInteger(priceN) || priceN < 0)) { err.textContent = '售價請輸入 0 以上的整數'; price.focus(); return; }
+      if (variants.some((v) => !Number.isInteger(v.price) || v.price < 0)) { err.textContent = '規格售價請輸入 0 以上的整數'; return; }
+      const keys = variants.map((v) => `${v.temp}|${v.size}`);
+      if (new Set(keys).size !== keys.length) { err.textContent = '有重複的規格（溫度與大小相同）'; return; }
       if (!Number.isInteger(sortN)) { err.textContent = '排序請輸入整數'; return; }
-      if (isCombo.checked && (!Number.isInteger(sizeN) || sizeN < 1)) { err.textContent = '組合件數請輸入 1 以上的整數'; return; }
-      if (isCombo.checked && !p.comboCategoryIds.length) { err.textContent = '請勾選至少一個可挑選的分類'; return; }
       try {
         const saved = await api.saveProduct({
-          id: p.id, categoryId: p.categoryId, name: name.value.trim(), price: priceN, color: p.color,
-          sortOrder: sortN, active: active.checked, comboSize: sizeN, comboCategoryIds: sizeN ? p.comboCategoryIds : [],
+          id: p.id, categoryId: p.categoryId, name: name.value.trim(), price: variants.length ? 0 : priceN, color: p.color,
+          sortOrder: sortN, active: active.checked, comboSize: p.comboSize || 0, comboCategoryIds: p.comboCategoryIds || [],
+          isPlain: isPlain.checked, group: group.value.trim(), variants,
         });
         ui.dirty = false;
         await reload();
@@ -127,13 +145,14 @@ export function openSettings({ reload }) {
         h('div', { class: 'field', style: { flex: 2 } }, h('label', {}, '品名'), name),
         h('div', { class: 'field' }, h('label', {}, '售價（元）'), price)),
       h('div', { class: 'field' }, h('div', { class: 'field-label' }, '分類'), catSeg),
-      h('div', { class: 'field' }, h('div', { class: 'field-label' }, '按鍵顏色'), colorBox),
       h('div', { class: 'row' },
-        h('div', { class: 'field' }, h('label', {}, '排序（數字小的在前）'), sort),
-        h('div', { class: 'field' }, h('div', { class: 'field-label' }, '狀態'),
-          h('label', { class: 'switch' }, active, '使用中（取消勾選＝停用，點單區不顯示）'))),
-      h('div', { class: 'field' }, h('label', { class: 'switch' }, isCombo, '組合商品（例：綜合 6 入盒，需挑選內容）')),
-      comboBox,
+        h('div', { class: 'field' }, h('label', {}, '小標題（點單區分組顯示）'), group),
+        h('div', { class: 'field' }, h('label', {}, '排序（數字小的在前）'), sort)),
+      h('div', { class: 'field' }, h('div', { class: 'field-label' }, '按鍵顏色'), colorBox),
+      h('div', { class: 'field' }, h('div', { class: 'field-label' }, '規格（溫度／大小）'), variantBox),
+      h('div', { class: 'field' },
+        h('label', { class: 'switch' }, isPlain, '原味（全原味盒適用；在綜合盒中視同基準價）'),
+        h('label', { class: 'switch' }, active, '使用中（取消勾選＝停用，點單區不顯示）')),
       err,
       h('div', { style: { display: 'flex', gap: '10px', justifyContent: 'flex-end' } },
         btn('取消', '', () => { ui.dirty = false; ui.sel = null; render(); }),
@@ -146,13 +165,14 @@ export function openSettings({ reload }) {
     const table = h('table', { class: 'list-table' },
       h('thead', {}, h('tr', {}, h('th', {}, '分類'), h('th', { class: 'num' }, '商品數'), h('th', { class: 'num' }, '排序'), h('th', {}, '狀態'))),
       h('tbody', {}, cats().map((c) => h('tr', { class: ui.sel?.id === c.id ? 'selected' : '', onclick: () => choose({ ...c }) },
-        h('td', {}, h('span', { class: 'dot', style: { background: c.color } }), c.name),
+        h('td', {}, h('span', { class: 'dot', style: { background: c.color } }), c.name,
+          c.boxable ? h('span', { class: 'badge badge-combo' }, '可裝盒') : null),
         h('td', { class: 'num' }, prods().filter((p) => p.categoryId === c.id).length),
         h('td', { class: 'num' }, c.sortOrder),
         h('td', {}, c.active ? '使用中' : h('span', { class: 'badge badge-disc' }, '停用')),
       ))));
     const addBtn = btn('＋ 新增分類', 'btn-blue btn-sm', () => choose({
-      id: null, name: '', color: COLORS[0], sortOrder: (cats().at(-1)?.sortOrder ?? 0) + 1, active: true,
+      id: null, name: '', color: COLORS[0], sortOrder: (cats().at(-1)?.sortOrder ?? 0) + 1, active: true, boxable: false,
     }));
     return h('div', { class: 'settings' },
       h('div', { class: 'settings-list' }, h('div', { style: { display: 'flex', justifyContent: 'flex-end', padding: '10px' } }, addBtn), table),
@@ -165,6 +185,7 @@ export function openSettings({ reload }) {
     const name = h('input', { class: 'input', value: c.name, maxlength: 20, oninput: markDirty });
     const sort = h('input', { class: 'input', value: String(c.sortOrder), inputmode: 'numeric', maxlength: 5, oninput: markDirty });
     const active = h('input', { type: 'checkbox', checked: c.active, onchange: markDirty });
+    const boxable = h('input', { type: 'checkbox', checked: !!c.boxable, onchange: markDirty });
     const colorBox = h('div', { class: 'swatches' });
     const renderColors = () => colorBox.replaceChildren(...COLORS.map((col) =>
       h('button', { class: `swatch ${c.color === col ? 'on' : ''}`, style: { background: col }, onclick: () => { c.color = col; markDirty(); renderColors(); }, 'aria-label': col })));
@@ -179,7 +200,7 @@ export function openSettings({ reload }) {
         if (!ok) return;
       }
       try {
-        const saved = await api.saveCategory({ id: c.id, name: name.value.trim(), color: c.color, sortOrder: sortN, active: active.checked });
+        const saved = await api.saveCategory({ id: c.id, name: name.value.trim(), color: c.color, sortOrder: sortN, active: active.checked, boxable: boxable.checked });
         ui.dirty = false;
         await reload();
         ui.sel = { ...saved };
@@ -195,6 +216,7 @@ export function openSettings({ reload }) {
       h('div', { class: 'row' },
         h('div', { class: 'field' }, h('label', {}, '排序（數字小的在前）'), sort),
         h('div', { class: 'field' }, h('div', { class: 'field-label' }, '狀態'), h('label', { class: 'switch' }, active, '使用中'))),
+      h('div', { class: 'field' }, h('label', { class: 'switch' }, boxable, '可裝盒（此分類的商品自動計算 6 入／12 入盒裝優惠）')),
       h('div', { class: 'help', style: { marginBottom: '10px' } }, '分類不會被刪除（避免影響歷史交易），不再使用請改為停用。'),
       err,
       h('div', { style: { display: 'flex', gap: '10px', justifyContent: 'flex-end' } },
@@ -219,7 +241,8 @@ export function openSettings({ reload }) {
         render();
       } catch (e) { err.textContent = e.message; }
     }
-    return h('div', { class: 'settings-form', style: { maxWidth: '640px' } },
+    return h('div', { class: 'settings' }, h('div', { class: 'settings-form' },
+      h('h3', { style: { marginTop: 0 } }, '門市資料'),
       h('div', { class: 'field' }, h('label', {}, '門市名稱'), store),
       h('div', { class: 'row' },
         h('div', { class: 'field' }, h('label', {}, '機號'), pos),
@@ -231,8 +254,49 @@ export function openSettings({ reload }) {
       h('div', { class: 'kv' },
         h('span', {}, '資料位置'), h('div', { style: { wordBreak: 'break-all' } }, state.dataDir),
         h('span', {}, '自動備份'), h('div', {}, isDemo ? '試用模式不備份' : '每天第一次開啟時自動備份，保留最近 30 天（資料位置下的 backups 資料夾）'),
-        h('span', {}, '版本'), h('div', {}, 'v0.1.0'),
+        h('span', {}, '版本'), h('div', {}, 'v0.2.0'),
       ),
+    ), h('div', { class: 'settings-form' }, boxRulesForm()));
+  }
+
+  function boxRulesForm() {
+    const r = state.boxRules;
+    const err = h('div', { class: 'error-text' });
+    const num = (v) => h('input', { class: 'input', value: String(v), inputmode: 'numeric', maxlength: 7, oninput: markDirty });
+    const tier = num(r.tierPrice);
+    const rows = r.boxes.map((b) => ({ size: b.size, price: num(b.price), plain: num(b.plainPrice) }));
+    const three = h('select', { class: 'input', onchange: markDirty },
+      h('option', { value: '' }, '（不使用）'),
+      prods().filter((p) => !p.variants?.length).map((p) =>
+        h('option', { value: String(p.id), selected: p.id === r.threeBoxProductId }, `${catName(p.categoryId)}｜${p.name}（${dollars(p.price)}）`)));
+    async function save() {
+      const n = (el) => Number(el.value);
+      const bad = [tier, ...rows.flatMap((x) => [x.price, x.plain])].find((el) => !Number.isInteger(n(el)) || n(el) < 0 || el.value.trim() === '');
+      if (bad) { err.textContent = '價格請輸入 0 以上的整數'; bad.focus(); return; }
+      try {
+        await api.saveBoxRules({
+          tierPrice: n(tier),
+          boxes: rows.map((x) => ({ size: x.size, price: n(x.price), plainPrice: n(x.plain) })),
+          threeBoxProductId: three.value ? Number(three.value) : null,
+        });
+        ui.dirty = false;
+        await reload();
+        toast('盒裝價格已儲存', 'ok');
+        render();
+      } catch (e) { err.textContent = e.message; }
+    }
+    return h('div', {},
+      h('h3', { style: { marginTop: 0 } }, '盒裝價格'),
+      h('div', { class: 'help', style: { marginBottom: '10px' } },
+        '「可裝盒」分類的商品會自動套用最優惠的盒裝價格。綜合盒以基準價計，高於基準價的品項補差價、原味視同基準價；盒內全是原味時適用全原味價。'),
+      h('div', { class: 'row' },
+        h('div', { class: 'field' }, h('label', {}, '基準價（元）'), tier),
+        h('div', { class: 'field', style: { flex: 2 } }, h('label', {}, '三入盒商品（裝盒設定選三入盒時自動加入）'), three)),
+      rows.map((x) => h('div', { class: 'row' },
+        h('div', { class: 'field' }, h('label', {}, `${x.size} 入盒：綜合價`), x.price),
+        h('div', { class: 'field' }, h('label', {}, `${x.size} 入盒：全原味價`), x.plain))),
+      err,
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btn('儲存盒裝價格', 'btn-primary', save)),
     );
   }
 

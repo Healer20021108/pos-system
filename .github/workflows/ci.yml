@@ -17,3 +17,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy -p pos-core --all-targets -- -D warnings
       - run: cargo test -p pos-core
+
+  ui:
+    name: 前端計價測試
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test ui/tests/*.test.mjs

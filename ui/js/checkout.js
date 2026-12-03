@@ -3,14 +3,14 @@
 import { h, money, minus, dollars } from './util.js';
 import { openModal, btn } from './ui.js';
 import { api } from './api.js';
-import { computeCart, toDraft } from './calc.js';
+import { toDraft } from './calc.js';
 import { CHANNELS, PAYMENTS, EDIT_REASONS } from './config.js';
-import { state, rememberPayment, setChannel } from './store.js';
+import { state, rememberPayment, setChannel, currentCart } from './store.js';
 
 /** 回傳已記錄的交易，取消則回傳 null */
 export function openCheckoutDialog() {
   const editing = state.editing;
-  const c = computeCart(state.lines, state.orderDiscount);
+  const c = currentCart();
   const channelPay = CHANNELS.find((x) => x.code === state.channel)?.payment;
   const form = {
     channel: state.channel,
@@ -59,7 +59,7 @@ export function openCheckoutDialog() {
     okBtn.disabled = true;
     okBtn.textContent = '處理中…';
     try {
-      const draft = toDraft(state.lines, state.orderDiscount, {
+      const draft = toDraft(c, state.packing, {
         channel: form.channel, payment: form.payment, refNo: refInput.value, note: noteInput.value,
       });
       const t = editing
@@ -82,7 +82,8 @@ export function openCheckoutDialog() {
       h('div', { class: 'pay-summary' },
         h('div', { class: 'pay-cell' }, h('span', {}, '件數'), h('b', {}, money(c.itemQty))),
         h('div', { class: 'pay-cell' }, h('span', {}, '原價合計'), h('b', {}, money(c.subtotal))),
-        h('div', { class: 'pay-cell' }, h('span', {}, '折扣／招待'), h('b', { style: { color: 'var(--danger)' } }, minus(c.discountTotal))),
+        h('div', { class: 'pay-cell' }, h('span', {}, '折扣／招待'), h('b', { style: { color: 'var(--danger)' } }, minus(c.discountTotal)),
+          c.boxDiscount ? h('small', { class: 'pay-note' }, `含盒裝優惠 ${minus(c.boxDiscount)}`) : null),
         h('div', { class: 'pay-cell grand' }, h('span', {}, editing ? `應收（原 ${dollars(editing.total)}）` : '應收金額'), h('b', {}, dollars(c.total))),
       ),
       h('div', { class: 'field' }, h('div', { class: 'field-label' }, '銷售方式'), channelSeg),

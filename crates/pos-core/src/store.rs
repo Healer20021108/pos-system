@@ -9,7 +9,7 @@ use std::path::Path;
 use chrono::NaiveDateTime;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use crate::calc::{compute, Computed};
+use crate::calc::{compute, Computed, PricingContext};
 use crate::error::{PosError, Result};
 use crate::model::*;
 use crate::seed;
@@ -17,7 +17,8 @@ use crate::seed;
 const TIME_FMT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// 依序執行的資料庫結構版本；新增欄位或資料表時只能在尾端追加。
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -89,7 +90,17 @@ CREATE TABLE transaction_audit (
     before_json TEXT
 );
 CREATE INDEX idx_audit_txn ON transaction_audit(txn_id);
-"#];
+"#,
+    r#"
+ALTER TABLE categories ADD COLUMN boxable INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN is_plain INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE products ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE transactions ADD COLUMN box_discount INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE transactions ADD COLUMN packing_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE transactions ADD COLUMN boxes_json TEXT NOT NULL DEFAULT '[]';
+"#,
+];
 
 pub struct Store {
     conn: Connection,
@@ -110,15 +121,50 @@ impl Store {
             "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
         let mut store = Store { conn };
-        let fresh = store.migrate()?;
-        if fresh {
+        let previous = store.migrate()?;
+        if previous == 0 {
             seed::insert_sample_catalog(&mut store)?;
+        } else if previous < 2 && store.has_v01_sample_catalog()? {
+            store.replace_v01_sample_catalog()?;
         }
         Ok(store)
     }
 
-    /// 回傳是否為全新的資料庫。
-    fn migrate(&mut self) -> Result<bool> {
+    /// v0.1 試用版的範例商品（分類名稱完全相同、且仍有「綜合6入盒」）。
+    fn has_v01_sample_catalog(&self) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name FROM categories ORDER BY id")?;
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let combo: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM products WHERE name = '綜合6入盒' AND combo_size = 6)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(combo && names == ["Ring", "Shell", "Cake", "Mini", "禮盒", "飲品"])
+    }
+
+    /// 從 v0.1 升級時，把未修改過的範例商品換成門市菜單。
+    /// 沒有交易紀錄就直接刪除；已有交易則改為停用（保留商品編號，歷史紀錄不受影響）。
+    fn replace_v01_sample_catalog(&mut self) -> Result<()> {
+        let txns: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
+        if txns == 0 {
+            self.conn
+                .execute_batch("DELETE FROM products; DELETE FROM categories;")?;
+        } else {
+            self.conn.execute_batch(
+                "UPDATE products SET active = 0; UPDATE categories SET active = 0, sort_order = sort_order + 100;",
+            )?;
+        }
+        seed::insert_sample_catalog(self)
+    }
+
+    /// 回傳升級前的資料庫版本（0 表示全新的資料庫）。
+    fn migrate(&mut self) -> Result<i64> {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -128,7 +174,7 @@ impl Store {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         }
         tx.commit()?;
-        Ok(version == 0)
+        Ok(version)
     }
 
     /// 將整個資料庫備份成一個獨立檔案（可在使用中安全執行）。
@@ -179,11 +225,89 @@ impl Store {
         self.settings()
     }
 
+    /// 盒裝計價規則（未設定時使用預設值）。
+    pub fn box_rules(&self) -> Result<BoxRules> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'box_rules'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match json {
+            Some(j) => serde_json::from_str(&j)?,
+            None => BoxRules::default(),
+        })
+    }
+
+    pub fn save_box_rules(&mut self, rules: &BoxRules) -> Result<BoxRules> {
+        if !(1..=crate::calc::MAX_PRICE).contains(&rules.tier_price) {
+            return Err(PosError::invalid("基準價需大於 0"));
+        }
+        let mut sizes = Vec::new();
+        for b in &rules.boxes {
+            if !(2..=100).contains(&b.size) {
+                return Err(PosError::invalid("盒子入數需介於 2 到 100"));
+            }
+            if sizes.contains(&b.size) {
+                return Err(PosError::invalid(format!("{} 入盒重複設定", b.size)));
+            }
+            sizes.push(b.size);
+            if !(0..=crate::calc::MAX_PRICE).contains(&b.price)
+                || !(0..=crate::calc::MAX_PRICE).contains(&b.plain_price)
+            {
+                return Err(PosError::invalid(format!("{} 入盒價格不正確", b.size)));
+            }
+        }
+        if let Some(id) = rules.three_box_product_id {
+            let exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM products WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(PosError::invalid("找不到指定的三入盒商品"));
+            }
+        }
+        let mut rules = rules.clone();
+        rules.boxes.sort_by_key(|b| std::cmp::Reverse(b.size));
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('box_rules', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(&rules)?],
+        )?;
+        self.box_rules()
+    }
+
+    /// 盒裝計價需要的商品資訊：可裝盒分類中、無規格的商品。
+    pub fn pricing_context(&self) -> Result<PricingContext> {
+        let catalog = self.catalog()?;
+        let boxable_cats: Vec<i64> = catalog
+            .categories
+            .iter()
+            .filter(|c| c.boxable)
+            .map(|c| c.id)
+            .collect();
+        let boxable = catalog
+            .products
+            .iter()
+            .filter(|p| {
+                boxable_cats.contains(&p.category_id) && p.variants.is_empty() && p.combo_size == 0
+            })
+            .map(|p| (p.id, p.is_plain))
+            .collect();
+        Ok(PricingContext {
+            rules: self.box_rules()?,
+            boxable,
+        })
+    }
+
     // ───────────────────────── 商品 ─────────────────────────
 
     pub fn catalog(&self) -> Result<Catalog> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, color, sort_order, active FROM categories ORDER BY sort_order, id",
+            "SELECT id, name, color, sort_order, active, boxable FROM categories ORDER BY sort_order, id",
         )?;
         let categories = stmt
             .query_map([], |r| {
@@ -193,17 +317,20 @@ impl Store {
                     color: r.get(2)?,
                     sort_order: r.get(3)?,
                     active: r.get(4)?,
+                    boxable: r.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut stmt = self.conn.prepare(
-            "SELECT id, category_id, name, price, color, sort_order, active, combo_size, combo_category_ids
+            "SELECT id, category_id, name, price, color, sort_order, active, combo_size, combo_category_ids,
+                    is_plain, group_name, variants_json
              FROM products ORDER BY sort_order, id",
         )?;
         let products = stmt
             .query_map([], |r| {
                 let ids: String = r.get(8)?;
+                let variants: String = r.get(11)?;
                 Ok(Product {
                     id: r.get(0)?,
                     category_id: r.get(1)?,
@@ -214,6 +341,9 @@ impl Store {
                     active: r.get(6)?,
                     combo_size: r.get(7)?,
                     combo_category_ids: serde_json::from_str(&ids).unwrap_or_default(),
+                    is_plain: r.get(9)?,
+                    group: r.get(10)?,
+                    variants: serde_json::from_str(&variants).unwrap_or_default(),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -233,8 +363,8 @@ impl Store {
         let id = match c.id {
             Some(id) => {
                 let n = self.conn.execute(
-                    "UPDATE categories SET name=?2, color=?3, sort_order=?4, active=?5 WHERE id=?1",
-                    params![id, name, color, c.sort_order, c.active],
+                    "UPDATE categories SET name=?2, color=?3, sort_order=?4, active=?5, boxable=?6 WHERE id=?1",
+                    params![id, name, color, c.sort_order, c.active, c.boxable],
                 )?;
                 if n == 0 {
                     return Err(PosError::NotFound("此分類".into()));
@@ -243,8 +373,8 @@ impl Store {
             }
             None => {
                 self.conn.execute(
-                    "INSERT INTO categories(name, color, sort_order, active) VALUES (?1, ?2, ?3, ?4)",
-                    params![name, color, c.sort_order, c.active],
+                    "INSERT INTO categories(name, color, sort_order, active, boxable) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![name, color, c.sort_order, c.active, c.boxable],
                 )?;
                 self.conn.last_insert_rowid()
             }
@@ -287,21 +417,53 @@ impl Store {
         } else {
             "[]".to_string()
         };
+        let group = p.group.trim();
+        if group.chars().count() > 20 {
+            return Err(PosError::invalid("小標題最多 20 個字"));
+        }
+        let mut variants = Vec::new();
+        for v in &p.variants {
+            let (temp, size) = (v.temp.trim(), v.size.trim());
+            if temp.chars().count() > 10 || size.chars().count() > 10 {
+                return Err(PosError::invalid("規格名稱太長"));
+            }
+            if !(0..=crate::calc::MAX_PRICE).contains(&v.price) {
+                return Err(PosError::invalid("規格售價不正確"));
+            }
+            if variants
+                .iter()
+                .any(|x: &Variant| x.temp == temp && x.size == size)
+            {
+                return Err(PosError::invalid(format!("規格「{temp}{size}」重複")));
+            }
+            variants.push(Variant {
+                temp: temp.to_string(),
+                size: size.to_string(),
+                price: v.price,
+            });
+        }
+        // 有規格時，商品售價顯示最低的規格價
+        let price = variants.iter().map(|v| v.price).min().unwrap_or(p.price);
+        let variants_json = serde_json::to_string(&variants)?;
         let id = match p.id {
             Some(id) => {
                 let n = self.conn.execute(
                     "UPDATE products SET category_id=?2, name=?3, price=?4, color=?5, sort_order=?6,
-                     active=?7, combo_size=?8, combo_category_ids=?9 WHERE id=?1",
+                     active=?7, combo_size=?8, combo_category_ids=?9, is_plain=?10, group_name=?11,
+                     variants_json=?12 WHERE id=?1",
                     params![
                         id,
                         p.category_id,
                         name,
-                        p.price,
+                        price,
                         color,
                         p.sort_order,
                         p.active,
                         p.combo_size,
-                        combo_ids
+                        combo_ids,
+                        p.is_plain,
+                        group,
+                        variants_json
                     ],
                 )?;
                 if n == 0 {
@@ -311,17 +473,21 @@ impl Store {
             }
             None => {
                 self.conn.execute(
-                    "INSERT INTO products(category_id, name, price, color, sort_order, active, combo_size, combo_category_ids)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO products(category_id, name, price, color, sort_order, active, combo_size,
+                        combo_category_ids, is_plain, group_name, variants_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         p.category_id,
                         name,
-                        p.price,
+                        price,
                         color,
                         p.sort_order,
                         p.active,
                         p.combo_size,
-                        combo_ids
+                        combo_ids,
+                        p.is_plain,
+                        group,
+                        variants_json
                     ],
                 )?;
                 self.conn.last_insert_rowid()
@@ -338,7 +504,7 @@ impl Store {
 
     /// 結帳：計算金額、編定交易序號並寫入資料庫。
     pub fn checkout(&mut self, draft: &OrderDraft, now: NaiveDateTime) -> Result<Transaction> {
-        let c = compute(draft)?;
+        let c = compute(draft, &self.pricing_context()?)?;
         let settings = self.settings()?;
         let date = now.date();
         let business_date = date.format("%Y-%m-%d").to_string();
@@ -354,8 +520,10 @@ impl Store {
         tx.execute(
             "INSERT INTO transactions(txn_no, business_date, seq, created_at, updated_at, status,
                 channel, payment, ref_no, note, cashier, pos_no,
-                subtotal, line_discount, order_discount, discount_total, total, item_qty)
-             VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                subtotal, line_discount, order_discount, discount_total, total, item_qty,
+                box_discount, packing_json, boxes_json)
+             VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19)",
             params![
                 txn_no,
                 business_date,
@@ -372,7 +540,10 @@ impl Store {
                 c.order_discount,
                 c.discount_total,
                 c.total,
-                c.item_qty
+                c.item_qty,
+                c.box_discount,
+                serde_json::to_string(&c.packing)?,
+                serde_json::to_string(&c.boxes)?
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -433,7 +604,7 @@ impl Store {
         if before.status == TxnStatus::Voided {
             return Err(PosError::invalid("已刪除的交易不能修改，請先還原"));
         }
-        let c = compute(draft)?;
+        let c = compute(draft, &self.pricing_context()?)?;
         let cashier = self.settings()?.cashier;
         let now_s = now.format(TIME_FMT).to_string();
 
@@ -441,7 +612,8 @@ impl Store {
         tx.execute(
             "UPDATE transactions SET updated_at=?2, channel=?3, payment=?4, ref_no=?5, note=?6,
                 subtotal=?7, line_discount=?8, order_discount=?9, discount_total=?10, total=?11,
-                item_qty=?12, edit_count = edit_count + 1
+                item_qty=?12, box_discount=?13, packing_json=?14, boxes_json=?15,
+                edit_count = edit_count + 1
              WHERE id = ?1",
             params![
                 id,
@@ -455,7 +627,10 @@ impl Store {
                 c.order_discount,
                 c.discount_total,
                 c.total,
-                c.item_qty
+                c.item_qty,
+                c.box_discount,
+                serde_json::to_string(&c.packing)?,
+                serde_json::to_string(&c.boxes)?
             ],
         )?;
         tx.execute("DELETE FROM transaction_lines WHERE txn_id = ?1", [id])?;
@@ -550,7 +725,7 @@ impl Store {
         let mut channels: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut payments: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut products: BTreeMap<(i64, String), ProductSales> = BTreeMap::new();
-        let mut combo_items: BTreeMap<(i64, String), ProductSales> = BTreeMap::new();
+        let mut box_usage: BTreeMap<(i64, String), SummaryBucket> = BTreeMap::new();
 
         for t in &all {
             if t.status == TxnStatus::Voided {
@@ -561,7 +736,18 @@ impl Store {
             s.item_qty += t.item_qty;
             s.subtotal += t.subtotal;
             s.discount_total += t.discount_total;
+            s.box_discount += t.box_discount;
             s.total += t.total;
+            for b in &t.boxes {
+                let u = box_usage
+                    .entry((-b.size, b.kind.clone()))
+                    .or_insert_with(|| SummaryBucket {
+                        key: format!("{}-{}", b.size, b.kind),
+                        ..Default::default()
+                    });
+                u.count += 1;
+                u.amount += b.discount;
+            }
             for (map, key) in [(&mut channels, &t.channel), (&mut payments, &t.payment)] {
                 let b = map.entry(key.clone()).or_insert_with(|| SummaryBucket {
                     key: key.clone(),
@@ -584,19 +770,6 @@ impl Store {
                     p.comp_qty += l.qty;
                     s.comp_qty += l.qty;
                 }
-                for c in &l.components {
-                    let item = combo_items
-                        .entry((c.product_id, c.name.clone()))
-                        .or_insert_with(|| ProductSales {
-                            product_id: c.product_id,
-                            name: c.name.clone(),
-                            ..Default::default()
-                        });
-                    item.qty += c.qty * l.qty;
-                    if l.is_comp {
-                        item.comp_qty += c.qty * l.qty;
-                    }
-                }
             }
         }
         s.by_channel = channels.into_values().collect();
@@ -604,9 +777,7 @@ impl Store {
         let mut products: Vec<_> = products.into_values().collect();
         products.sort_by(|a, b| b.qty.cmp(&a.qty).then(b.amount.cmp(&a.amount)));
         s.products = products;
-        let mut combo_items: Vec<_> = combo_items.into_values().collect();
-        combo_items.sort_by_key(|b| std::cmp::Reverse(b.qty));
-        s.combo_items = combo_items;
+        s.box_usage = box_usage.into_values().collect();
         Ok(s)
     }
 
@@ -645,7 +816,7 @@ impl Store {
 const TXN_COLS: &str =
     "id, txn_no, business_date, created_at, updated_at, status, channel, payment,
     ref_no, note, cashier, pos_no, subtotal, line_discount, order_discount, discount_total, total,
-    item_qty, void_reason, edit_count";
+    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json";
 
 fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
     Ok(Transaction {
@@ -670,6 +841,9 @@ fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
         lines: vec![],
         void_reason: r.get(18)?,
         edit_count: r.get(19)?,
+        box_discount: r.get(20)?,
+        packing: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or_default(),
+        boxes: serde_json::from_str(&r.get::<_, String>(22)?).unwrap_or_default(),
     })
 }
 
@@ -747,13 +921,80 @@ mod tests {
             .unwrap()
     }
 
+    /// 建立一個 v0.1 格式、含範例商品的資料庫
+    fn v01_db(with_txn: bool) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        for (i, name) in ["Ring", "Shell", "Cake", "Mini", "禮盒", "飲品"]
+            .iter()
+            .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO categories(id, name, color, sort_order) VALUES (?1, ?2, '#c0504d', ?1)",
+                rusqlite::params![i as i64 + 1, name],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO products(id, category_id, name, price) VALUES (1, 1, '原味糖霜', 45);
+             INSERT INTO products(id, category_id, name, price, combo_size, combo_category_ids)
+               VALUES (2, 5, '綜合6入盒', 300, 6, '[1,2,3]');",
+        )
+        .unwrap();
+        if with_txn {
+            conn.execute_batch(
+                "INSERT INTO transactions(id, txn_no, business_date, seq, created_at, updated_at, status,
+                   channel, payment, cashier, pos_no, subtotal, line_discount, order_discount,
+                   discount_total, total, item_qty)
+                 VALUES (1, '20260101-0001', '2026-01-01', 1, '2026-01-01 10:00:00', '2026-01-01 10:00:00',
+                   'completed', 'takeout', 'cash', 'A', '01', 45, 0, 0, 0, 45, 1);
+                 INSERT INTO transaction_lines VALUES (1, 1, 1, '原味糖霜', 45, 1, 0, 0, 0, '[]', 45, 45);",
+            )
+            .unwrap();
+        }
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn
+    }
+
+    #[test]
+    fn upgrade_replaces_untouched_v01_sample_catalog() {
+        // 沒有交易：舊範例直接換成門市菜單
+        let s = Store::init(v01_db(false)).unwrap();
+        let c = s.catalog().unwrap();
+        assert_eq!(c.categories[0].name, "甜甜圈");
+        assert!(c.products.iter().all(|p| p.name != "綜合6入盒"));
+        assert!(s.box_rules().unwrap().three_box_product_id.is_some());
+
+        // 已有交易：舊範例停用、保留編號，新菜單排在前面
+        let s = Store::init(v01_db(true)).unwrap();
+        let c = s.catalog().unwrap();
+        let old = c.products.iter().find(|p| p.name == "綜合6入盒").unwrap();
+        assert!(!old.active);
+        let active: Vec<_> = c.categories.iter().filter(|c| c.active).collect();
+        assert_eq!(active[0].name, "甜甜圈");
+        assert!(c.products.iter().filter(|p| p.active).all(|p| p.id > 2));
+        assert_eq!(s.list_transactions("2026-01-01", true).unwrap().len(), 1);
+
+        // 店家改過的分類不會被替換
+        let conn = v01_db(false);
+        conn.execute("UPDATE categories SET name = '甜甜圈' WHERE id = 1", [])
+            .unwrap();
+        let s = Store::init(conn).unwrap();
+        assert!(s
+            .catalog()
+            .unwrap()
+            .products
+            .iter()
+            .any(|p| p.name == "綜合6入盒"));
+    }
+
     fn simple_draft(store: &Store, qty: i64) -> OrderDraft {
         let p = store
             .catalog()
             .unwrap()
             .products
             .into_iter()
-            .find(|p| p.combo_size == 0)
+            .find(|p| p.variants.is_empty())
             .unwrap();
         OrderDraft {
             lines: vec![DraftLine {
@@ -767,6 +1008,7 @@ mod tests {
                 components: vec![],
             }],
             order_discount: 0,
+            packing: Packing::default(),
             channel: "takeout".into(),
             payment: "cash".into(),
             ref_no: String::new(),
@@ -779,7 +1021,16 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let cat = s.catalog().unwrap();
         assert!(!cat.categories.is_empty());
-        assert!(cat.products.iter().any(|p| p.combo_size > 0));
+        assert_eq!(cat.categories.len(), 8);
+        assert_eq!(cat.categories.iter().filter(|c| c.boxable).count(), 4);
+        assert_eq!(cat.products.iter().filter(|p| p.is_plain).count(), 1);
+        let latte = cat.products.iter().find(|p| p.name == "拿鐵").unwrap();
+        assert_eq!(latte.variants.len(), 4);
+        assert_eq!(latte.price, 95, "有規格時顯示最低價");
+        assert_eq!(latte.group, "咖啡");
+        let rules = s.box_rules().unwrap();
+        let three = cat.products.iter().find(|p| p.name == "三入盒").unwrap();
+        assert_eq!(rules.three_box_product_id, Some(three.id));
         assert_eq!(s.settings().unwrap(), Settings::default());
     }
 
@@ -847,50 +1098,91 @@ mod tests {
         assert_eq!(s.daily_summary("2026-12-03").unwrap().txn_count, 2);
     }
 
-    #[test]
-    fn summary_counts_combo_contents() {
-        let mut s = Store::open_in_memory().unwrap();
-        let box6 = s
+    fn line_of(store: &Store, name: &str, qty: i64) -> DraftLine {
+        let p = store
             .catalog()
             .unwrap()
             .products
             .into_iter()
-            .find(|p| p.combo_size == 6)
+            .find(|p| p.name == name)
             .unwrap();
-        let draft = OrderDraft {
-            lines: vec![DraftLine {
-                product_id: box6.id,
-                name: box6.name.clone(),
-                unit_price: box6.price,
-                qty: 2,
-                discount: 0,
-                is_comp: false,
-                combo_size: 6,
-                components: vec![
-                    ComboComponent {
-                        product_id: 1,
-                        name: "原味糖霜".into(),
-                        qty: 4,
-                    },
-                    ComboComponent {
-                        product_id: 2,
-                        name: "巧克力".into(),
-                        qty: 2,
-                    },
-                ],
-            }],
-            order_discount: 0,
-            channel: "takeout".into(),
-            payment: "cash".into(),
-            ref_no: String::new(),
-            note: String::new(),
+        DraftLine {
+            product_id: p.id,
+            name: p.name,
+            unit_price: p.price,
+            qty,
+            discount: 0,
+            is_comp: false,
+            combo_size: 0,
+            components: vec![],
+        }
+    }
+
+    #[test]
+    fn checkout_applies_box_pricing_and_reports_usage() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut d = simple_draft(&s, 1);
+        // 6 原味 + 5 巧克力糖霜 + 1 可可餅乾 → 12 入綜合 $460 + 差價 $10
+        d.lines = vec![
+            line_of(&s, "原味糖霜甜甜圈", 6),
+            line_of(&s, "巧克力糖霜甜甜圈", 5),
+            line_of(&s, "可可餅乾甜甜圈", 1),
+            line_of(&s, "6入袋", 1),
+        ];
+        let t = s.checkout(&d, at(3, 10)).unwrap();
+        assert_eq!(t.subtotal, 6 * 42 + 5 * 47 + 57 + 3);
+        assert_eq!(t.total, 470 + 3);
+        assert_eq!(t.box_discount, t.subtotal - 3 - 470);
+        assert_eq!(t.boxes.len(), 1);
+        assert_eq!(t.boxes[0].size, 12);
+        assert_eq!(t.discount_total, t.box_discount);
+
+        // 指定兩盒 6 入 → $220 + $270
+        d.packing = Packing {
+            mode: PackingMode::Manual,
+            counts: vec![BoxCount { size: 6, count: 2 }],
         };
-        s.checkout(&draft, at(3, 10)).unwrap();
+        let u = s
+            .update_transaction(t.id, &d, "客人要分兩盒", at(3, 11))
+            .unwrap();
+        assert_eq!(u.total, 220 + 270 + 3);
+        assert_eq!(u.packing.mode, PackingMode::Manual);
+        assert_eq!(s.get_transaction(t.id).unwrap().boxes.len(), 2);
+
         let sum = s.daily_summary("2026-12-03").unwrap();
-        assert_eq!(sum.products[0].qty, 2);
-        assert_eq!(sum.combo_items[0].name, "原味糖霜");
-        assert_eq!(sum.combo_items[0].qty, 8);
-        assert_eq!(sum.combo_items[1].qty, 4);
+        assert_eq!(sum.box_usage.len(), 2);
+        assert_eq!(sum.box_usage.iter().map(|b| b.count).sum::<i64>(), 2);
+        assert_eq!(sum.box_discount, u.box_discount);
+
+        // 飲品規格與包材不參與盒裝
+        let mut d2 = simple_draft(&s, 1);
+        let mut latte = line_of(&s, "拿鐵", 1);
+        latte.name = "拿鐵（冰）L".into();
+        latte.unit_price = 110;
+        d2.lines = vec![latte, line_of(&s, "巧克力糖霜甜甜圈", 5)];
+        let t2 = s.checkout(&d2, at(3, 12)).unwrap();
+        assert_eq!(t2.box_discount, 0);
+        assert_eq!(t2.total, 110 + 235);
+    }
+
+    #[test]
+    fn box_rules_validation() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut r = s.box_rules().unwrap();
+        r.boxes[1].price = 250;
+        assert_eq!(s.save_box_rules(&r).unwrap().boxes[1].price, 250);
+        r.boxes.push(BoxPrice {
+            size: 6,
+            price: 1,
+            plain_price: 1,
+        });
+        assert!(s.save_box_rules(&r).is_err(), "重複的入數");
+        r.boxes.pop();
+        r.three_box_product_id = Some(99999);
+        assert!(s.save_box_rules(&r).is_err());
+        r.three_box_product_id = None;
+        r.tier_price = 0;
+        assert!(s.save_box_rules(&r).is_err());
     }
 
     #[test]
@@ -903,6 +1195,7 @@ mod tests {
                 color: "#AABBCC".into(),
                 sort_order: 9,
                 active: true,
+                boxable: false,
             })
             .unwrap();
         assert_eq!(c.name, "季節限定");
@@ -917,6 +1210,9 @@ mod tests {
             active: true,
             combo_size: 0,
             combo_category_ids: vec![],
+            is_plain: false,
+            group: String::new(),
+            variants: vec![],
         };
         let saved = s.save_product(&p).unwrap();
         p.id = Some(saved.id);

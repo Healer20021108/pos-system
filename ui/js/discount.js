@@ -2,20 +2,11 @@
 
 import { h, money } from './util.js';
 import { openModal, btn } from './ui.js';
-import { computeCart, computeLine, discountAmount, discountLabel } from './calc.js';
-import { state, selectedLine, setLineDiscount, setOrderDiscount } from './store.js';
+import { computeLine, discountAmount, discountLabel, parseRate } from './calc.js';
+import { state, selectedLine, setLineDiscount, setOrderDiscount, currentCart, pricingContext } from './store.js';
 
 const RATE_QUICK = [95, 90, 85, 80, 75, 70, 50];
 const AMOUNT_QUICK = [5, 10, 20, 50, 100];
-
-/** 輸入「9」視為 9 折（90%），「85」視為 85 折 */
-function parseRate(raw) {
-  const n = Number(raw);
-  if (!raw || !Number.isInteger(n)) return null;
-  if (n >= 1 && n <= 9) return n * 10;
-  if (n >= 10 && n <= 99) return n;
-  return null;
-}
 
 export function openDiscountDialog() {
   const line = selectedLine();
@@ -32,8 +23,8 @@ export function openDiscountDialog() {
 
   const base = () => {
     if (ui.target === 'line') return computeLine({ ...selectedLine(), isComp: false, discount: null }).gross;
-    const c = computeCart(state.lines, null);
-    return c.total;
+    // 整筆折扣以盒裝優惠後的金額計算
+    return currentCart(null).total;
   };
   const spec = () => {
     if (ui.kind === 'rate') {
@@ -93,6 +84,10 @@ export function openDiscountDialog() {
         ),
         ui.target === 'line' && sel?.isComp
           ? h('div', { class: 'help', style: { color: 'var(--warn)' } }, '此品項目前是招待；設定折扣後會取消招待') : null,
+        ui.target === 'line' && sel && pricingContext().boxable.has(sel.productId)
+          ? h('div', { class: 'help' }, '打折的品項不列入盒裝優惠（以折扣後的價格單獨計算）') : null,
+        ui.target === 'order' && currentCart(null).boxDiscount
+          ? h('div', { class: 'help' }, '整筆折扣以盒裝優惠後的金額計算') : null,
       ),
       h('div', { class: 'field' },
         h('div', { class: 'field-label' }, '折扣方式'),

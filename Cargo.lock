@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "pos-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "pos-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "pos-core",

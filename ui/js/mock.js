@@ -2,32 +2,60 @@
 // 正式使用請執行桌面程式，資料會存在本機 SQLite 資料庫。
 
 import { todayStr } from './util.js';
+import { plan, BoxError } from './boxes.js';
 
-const KEY = 'pos-demo-db-v1';
+const KEY = 'pos-demo-db-v2';
 const MAX_QTY = 999;
 
+/** 與 Rust 端 crates/pos-core/src/seed.rs 相同的門市菜單 */
 function seed() {
   const cats = [
-    ['Ring', '#c0504d'], ['Shell', '#c0504d'], ['Cake', '#c0504d'],
-    ['Mini', '#8064a2'], ['禮盒', '#d17a22'], ['飲品', '#4f81bd'],
-  ].map(([name, color], i) => ({ id: i + 1, name, color, sortOrder: i, active: true }));
-  const [ring, shell, cake, mini, gift, drink] = cats.map((c) => c.id);
+    ['甜甜圈', '#c0504d', true], ['夾心貝', '#d17a22', true], ['蛋糕', '#b8860b', true], ['期間限定', '#2e8b57', true],
+    ['飲品', '#4f81bd', false], ['包材', '#6b7280', false], ['物販品', '#8064a2', false], ['贈品', '#b0507f', false],
+  ].map(([name, color, boxable], i) => ({ id: i + 1, name, color, sortOrder: i, active: true, boxable }));
+  const [donut, shell, cake, limited, drink, pack, , gift] = cats.map((c) => c.id);
+  const hotIced = (m, l) => [['熱', 'M', m], ['熱', 'L', l], ['冰', 'M', m], ['冰', 'L', l]];
   const rows = [
-    [ring, '原味糖霜', 45], [ring, '巧克力', 50], [ring, '草莓', 50], [ring, '抹茶', 55], [ring, '肉桂糖', 45],
-    [shell, '卡士達', 55], [shell, '巧克力奶油', 55], [shell, '覆盆子果醬', 55],
-    [cake, '經典蛋糕', 50], [cake, '藍莓蛋糕', 55],
-    [mini, '迷你原味', 25], [mini, '迷你巧克力', 28],
-    [gift, '原味6入盒', 240], [gift, '綜合6入盒', 300, 6, [ring, shell, cake]],
-    [gift, '綜合12入盒', 560, 12, [ring, shell, cake]], [gift, '迷你12入盒', 280, 12, [mini]],
-    [drink, '美式咖啡', 60], [drink, '拿鐵', 80],
+    [donut, '原味糖霜甜甜圈', 42, true],
+    ...['繽紛巧克力甜甜圈', '繽紛草莓甜甜圈', '海鹽焦糖甜甜圈', '杏仁白巧克力甜甜圈', '花生糖霜甜甜圈', '抹茶甜甜圈',
+      '草莓糖霜甜甜圈', '巧克力糖霜甜甜圈', '肉桂糖甜甜圈'].map((n) => [donut, n, 47]),
+    [donut, '可可餅乾甜甜圈', 57], [donut, '榛果脆脆甜甜圈', 57],
+    ...['微笑檸檬夾心貝', '紐約起士夾心貝', '糖霜草莓夾心貝'].map((n) => [shell, n, 57]),
+    [cake, '香草糖霜蛋糕', 47],
+    ...['醇黑巧克力糖霜蛋糕', '核桃巧克力蛋糕', '靜岡抹茶蛋糕'].map((n) => [cake, n, 57]),
+    ...['巧克力雪人', '莓好聖誕老人', '焦糖麋鹿', '開心果聖誕樹'].map((n) => [limited, n, 60]),
+    [drink, '美式咖啡', 0, false, '咖啡', hotIced(75, 90)],
+    [drink, '拿鐵', 0, false, '咖啡', hotIced(95, 110)],
+    [drink, '焦糖瑪琪朵', 0, false, '咖啡', hotIced(110, 125)],
+    [drink, '摩卡', 0, false, '咖啡', hotIced(110, 125)],
+    [drink, '卡布奇諾', 0, false, '咖啡', [['熱', 'M', 95], ['熱', 'L', 110]]],
+    [drink, '可可餅乾冰沙', 0, false, '冰沙', [['', 'M', 105], ['', 'L', 125]]],
+    [drink, '綜合野莓冰沙', 0, false, '冰沙', [['', 'M', 105], ['', 'L', 125]]],
+    [drink, '蜜香紅茶', 0, false, '茶類', [['熱', 'L', 85], ['冰', 'L', 85]]],
+    [drink, '鮮奶茶', 0, false, '茶類', hotIced(105, 120)],
+    [drink, '水果茶', 0, false, '茶類', [['熱', 'L', 100]]],
+    [drink, '經典熱巧克力', 0, false, '其他', [['熱', 'M', 110], ['熱', 'L', 125]]],
+    [drink, '牛奶', 0, false, '其他', [['熱', 'M', 90], ['冰', 'M', 90]]],
+    [pack, '2入袋', 1], [pack, '6入袋', 3], [pack, '12入袋', 5], [pack, '單顆紙袋', 1], [pack, '三入盒', 20],
+    [gift, 'Line禮物', 5], [gift, '第三方票券', 1],
   ];
-  const products = rows.map(([categoryId, name, price, comboSize = 0, ids = []], i) => ({
-    id: i + 1, categoryId, name, price, color: null, sortOrder: i, active: true,
-    comboSize, comboCategoryIds: ids,
-  }));
+  const products = rows.map(([categoryId, name, price, isPlain = false, group = '', vs = []], i) => {
+    const variants = vs.map(([temp, size, p]) => ({ temp, size, price: p }));
+    return {
+      id: 100 + i, categoryId, name, price: variants.length ? Math.min(...variants.map((v) => v.price)) : price,
+      color: null, sortOrder: i + 1, active: true, comboSize: 0, comboCategoryIds: [], isPlain, group, variants,
+    };
+  });
   return {
     settings: { storeName: '我的門市', posNo: '01', cashier: '收銀員' },
-    categories: cats, products, transactions: [], audit: [], nextId: 1000,
+    categories: cats,
+    products,
+    boxRules: {
+      tierPrice: 47,
+      boxes: [{ size: 12, price: 460, plainPrice: 400 }, { size: 6, price: 260, plainPrice: 220 }],
+      threeBoxProductId: products.find((p) => p.name === '三入盒').id,
+    },
+    transactions: [], audit: [], nextId: 1000,
   };
 }
 
@@ -64,12 +92,31 @@ function compute(d) {
   });
   const subtotal = lines.reduce((s, l) => s + l.gross, 0);
   const lineDiscount = lines.reduce((s, l) => s + l.discount, 0);
-  if (d.orderDiscount < 0 || d.orderDiscount > subtotal - lineDiscount) fail('整筆折扣不正確');
+
+  // 盒裝優惠（與 Rust 端 calc.rs 相同）
+  const boxCats = new Set(db.categories.filter((c) => c.boxable).map((c) => c.id));
+  const boxable = new Map(db.products
+    .filter((p) => boxCats.has(p.categoryId) && !p.variants?.length && !p.comboSize)
+    .map((p) => [p.id, !!p.isPlain]));
+  const units = [];
+  for (const l of lines) {
+    if (!boxable.has(l.productId) || l.isComp || l.discount > 0 || l.comboSize > 0) continue;
+    for (let i = 0; i < l.qty; i++) units.push({ productId: l.productId, name: l.name, price: l.unitPrice, plain: boxable.get(l.productId) });
+  }
+  const threeId = db.boxRules.threeBoxProductId;
+  const threeBoxes = lines.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
+  const packing = d.packing?.mode === 'manual' ? { mode: 'manual', counts: d.packing.counts || [] } : { mode: 'auto', counts: [] };
+  let p;
+  try { p = plan(units, db.boxRules, packing, threeBoxes); } catch (e) { fail(e instanceof BoxError ? e.message : String(e)); }
+
+  const afterLines = subtotal - lineDiscount - p.discount;
+  if (d.orderDiscount < 0 || d.orderDiscount > afterLines) fail('整筆折扣不正確');
   return {
-    lines, subtotal, lineDiscount, orderDiscount: d.orderDiscount,
-    discountTotal: lineDiscount + d.orderDiscount,
-    total: subtotal - lineDiscount - d.orderDiscount,
+    lines, subtotal, lineDiscount, boxDiscount: p.discount, orderDiscount: d.orderDiscount,
+    discountTotal: lineDiscount + p.discount + d.orderDiscount,
+    total: afterLines - d.orderDiscount,
     itemQty: lines.reduce((s, l) => s + l.qty, 0),
+    packing, boxes: p.boxes,
   };
 }
 
@@ -85,6 +132,7 @@ const handlers = {
   bootstrap: () => ({
     settings: db.settings,
     catalog: { categories: [...db.categories].sort(sortByOrder), products: [...db.products].sort(sortByOrder) },
+    boxRules: db.boxRules,
     today: todayStr(),
     dataDir: '（瀏覽器試用模式：資料存在此瀏覽器）',
   }),
@@ -94,10 +142,16 @@ const handlers = {
     db.settings = s;
     return s;
   },
+  save_box_rules: ({ rules }) => {
+    if (!(rules.tierPrice >= 1)) fail('基準價需大於 0');
+    if (rules.threeBoxProductId != null && !db.products.some((p) => p.id === rules.threeBoxProductId)) fail('找不到指定的三入盒商品');
+    db.boxRules = { ...rules, boxes: [...rules.boxes].sort((a, b) => b.size - a.size) };
+    return db.boxRules;
+  },
   save_category: ({ input }) => {
     const name = input.name.trim();
     if (!name) fail('請輸入分類名稱');
-    const c = { ...input, name, color: input.color.toLowerCase() };
+    const c = { ...input, name, color: input.color.toLowerCase(), boxable: !!input.boxable };
     if (input.id) {
       const i = db.categories.findIndex((x) => x.id === input.id);
       if (i < 0) fail('找不到此分類');
@@ -114,7 +168,14 @@ const handlers = {
     if (!(input.price >= 0 && input.price <= 1000000)) fail('售價需介於 0 到 1,000,000 元');
     if (!db.categories.some((c) => c.id === input.categoryId)) fail('請選擇商品所屬分類');
     if (input.comboSize > 0 && !input.comboCategoryIds.length) fail('組合商品需至少選擇一個可挑選的分類');
-    const p = { ...input, name, comboCategoryIds: input.comboSize > 0 ? input.comboCategoryIds : [] };
+    const variants = (input.variants || []).map((v) => ({ temp: v.temp.trim(), size: v.size.trim(), price: v.price }));
+    if (variants.some((v) => !(v.price >= 0))) fail('規格售價不正確');
+    if (new Set(variants.map((v) => `${v.temp}|${v.size}`)).size !== variants.length) fail('規格重複');
+    const p = {
+      ...input, name, comboCategoryIds: input.comboSize > 0 ? input.comboCategoryIds : [],
+      isPlain: !!input.isPlain, group: (input.group || '').trim(), variants,
+      price: variants.length ? Math.min(...variants.map((v) => v.price)) : input.price,
+    };
     if (input.id) {
       const i = db.products.findIndex((x) => x.id === input.id);
       if (i < 0) fail('找不到此商品');
@@ -187,29 +248,31 @@ const handlers = {
       return [...m.values()].sort((a, b) => a.key.localeCompare(b.key));
     };
     const prods = new Map();
-    const comboItems = new Map();
+    const boxes = new Map();
     let compQty = 0;
-    for (const t of ok) for (const l of t.lines) {
-      const k = `${l.productId}|${l.name}`;
-      const p = prods.get(k) || { productId: l.productId, name: l.name, qty: 0, compQty: 0, amount: 0 };
-      p.qty += l.qty; p.amount += l.lineTotal;
-      if (l.isComp) { p.compQty += l.qty; compQty += l.qty; }
-      prods.set(k, p);
-      for (const c of l.components || []) {
-        const ck = `${c.productId}|${c.name}`;
-        const it = comboItems.get(ck) || { productId: c.productId, name: c.name, qty: 0, compQty: 0, amount: 0 };
-        it.qty += c.qty * l.qty;
-        if (l.isComp) it.compQty += c.qty * l.qty;
-        comboItems.set(ck, it);
+    for (const t of ok) {
+      for (const l of t.lines) {
+        const k = `${l.productId}|${l.name}`;
+        const p = prods.get(k) || { productId: l.productId, name: l.name, qty: 0, compQty: 0, amount: 0 };
+        p.qty += l.qty; p.amount += l.lineTotal;
+        if (l.isComp) { p.compQty += l.qty; compQty += l.qty; }
+        prods.set(k, p);
+      }
+      for (const b of t.boxes || []) {
+        const key = `${b.size}-${b.kind}`;
+        const u = boxes.get(key) || { key, size: b.size, kind: b.kind, count: 0, amount: 0 };
+        u.count += 1; u.amount += b.discount;
+        boxes.set(key, u);
       }
     }
     const sum = (k) => ok.reduce((s, t) => s + t[k], 0);
     return {
       businessDate: date, txnCount: ok.length, voidedCount: all.length - ok.length,
       itemQty: sum('itemQty'), subtotal: sum('subtotal'), discountTotal: sum('discountTotal'), total: sum('total'),
-      compQty, byChannel: bucket('channel'), byPayment: bucket('payment'),
+      compQty, boxDiscount: sum('boxDiscount'), byChannel: bucket('channel'), byPayment: bucket('payment'),
+      boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || a.kind.localeCompare(b.kind))
+        .map(({ key, count, amount }) => ({ key, count, amount })),
       products: [...prods.values()].sort((a, b) => b.qty - a.qty || b.amount - a.amount),
-      comboItems: [...comboItems.values()].sort((a, b) => b.qty - a.qty),
     };
   },
 };
