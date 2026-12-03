@@ -1,0 +1,970 @@
+//! SQLite 資料存取。
+//!
+//! - 交易「刪除」為軟刪除：標記為已刪除並保留內容，日報表不計入，可還原。
+//! - 每次建立、修改、刪除、還原都寫入異動紀錄，並保存異動前的完整內容。
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use chrono::NaiveDateTime;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use crate::calc::{compute, Computed};
+use crate::error::{PosError, Result};
+use crate::model::*;
+use crate::seed;
+
+const TIME_FMT: &str = "%Y-%m-%d %H:%M:%S";
+
+/// 依序執行的資料庫結構版本；新增欄位或資料表時只能在尾端追加。
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE categories (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    color      TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    active     INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE products (
+    id                 INTEGER PRIMARY KEY,
+    category_id        INTEGER NOT NULL REFERENCES categories(id),
+    name               TEXT NOT NULL,
+    price              INTEGER NOT NULL,
+    color              TEXT,
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    active             INTEGER NOT NULL DEFAULT 1,
+    combo_size         INTEGER NOT NULL DEFAULT 0,
+    combo_category_ids TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE transactions (
+    id             INTEGER PRIMARY KEY,
+    txn_no         TEXT NOT NULL UNIQUE,
+    business_date  TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    channel        TEXT NOT NULL,
+    payment        TEXT NOT NULL,
+    ref_no         TEXT NOT NULL DEFAULT '',
+    note           TEXT NOT NULL DEFAULT '',
+    cashier        TEXT NOT NULL,
+    pos_no         TEXT NOT NULL,
+    subtotal       INTEGER NOT NULL,
+    line_discount  INTEGER NOT NULL,
+    order_discount INTEGER NOT NULL,
+    discount_total INTEGER NOT NULL,
+    total          INTEGER NOT NULL,
+    item_qty       INTEGER NOT NULL,
+    void_reason    TEXT NOT NULL DEFAULT '',
+    edit_count     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_transactions_date ON transactions(business_date);
+CREATE TABLE transaction_lines (
+    txn_id          INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    line_no         INTEGER NOT NULL,
+    product_id      INTEGER NOT NULL,
+    name            TEXT NOT NULL,
+    unit_price      INTEGER NOT NULL,
+    qty             INTEGER NOT NULL,
+    discount        INTEGER NOT NULL,
+    is_comp         INTEGER NOT NULL,
+    combo_size      INTEGER NOT NULL,
+    components_json TEXT NOT NULL,
+    gross           INTEGER NOT NULL,
+    line_total      INTEGER NOT NULL,
+    PRIMARY KEY (txn_id, line_no)
+);
+CREATE TABLE transaction_audit (
+    id          INTEGER PRIMARY KEY,
+    txn_id      INTEGER NOT NULL REFERENCES transactions(id),
+    action      TEXT NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    at          TEXT NOT NULL,
+    cashier     TEXT NOT NULL,
+    before_json TEXT
+);
+CREATE INDEX idx_audit_txn ON transaction_audit(txn_id);
+"#];
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// 開啟（或建立）資料庫檔案。第一次建立時會放入範例商品。
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
+        )?;
+        let mut store = Store { conn };
+        let fresh = store.migrate()?;
+        if fresh {
+            seed::insert_sample_catalog(&mut store)?;
+        }
+        Ok(store)
+    }
+
+    /// 回傳是否為全新的資料庫。
+    fn migrate(&mut self) -> Result<bool> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let tx = self.conn.transaction()?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+        }
+        tx.commit()?;
+        Ok(version == 0)
+    }
+
+    /// 將整個資料庫備份成一個獨立檔案（可在使用中安全執行）。
+    pub fn backup_to(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref().to_string_lossy().to_string();
+        self.conn.execute("VACUUM INTO ?1", [path])?;
+        Ok(())
+    }
+
+    // ───────────────────────── 設定 ─────────────────────────
+
+    pub fn settings(&self) -> Result<Settings> {
+        let mut s = Settings::default();
+        let mut stmt = self.conn.prepare("SELECT key, value FROM settings")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (k, v) = row?;
+            match k.as_str() {
+                "store_name" => s.store_name = v,
+                "pos_no" => s.pos_no = v,
+                "cashier" => s.cashier = v,
+                _ => {}
+            }
+        }
+        Ok(s)
+    }
+
+    pub fn save_settings(&mut self, s: &Settings) -> Result<Settings> {
+        let store_name = s.store_name.trim();
+        let pos_no = s.pos_no.trim();
+        let cashier = s.cashier.trim();
+        if store_name.is_empty() || pos_no.is_empty() || cashier.is_empty() {
+            return Err(PosError::invalid("門市名稱、機號、收銀員都必須填寫"));
+        }
+        let tx = self.conn.transaction()?;
+        for (k, v) in [
+            ("store_name", store_name),
+            ("pos_no", pos_no),
+            ("cashier", cashier),
+        ] {
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![k, v],
+            )?;
+        }
+        tx.commit()?;
+        self.settings()
+    }
+
+    // ───────────────────────── 商品 ─────────────────────────
+
+    pub fn catalog(&self) -> Result<Catalog> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, color, sort_order, active FROM categories ORDER BY sort_order, id",
+        )?;
+        let categories = stmt
+            .query_map([], |r| {
+                Ok(Category {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color: r.get(2)?,
+                    sort_order: r.get(3)?,
+                    active: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, category_id, name, price, color, sort_order, active, combo_size, combo_category_ids
+             FROM products ORDER BY sort_order, id",
+        )?;
+        let products = stmt
+            .query_map([], |r| {
+                let ids: String = r.get(8)?;
+                Ok(Product {
+                    id: r.get(0)?,
+                    category_id: r.get(1)?,
+                    name: r.get(2)?,
+                    price: r.get(3)?,
+                    color: r.get(4)?,
+                    sort_order: r.get(5)?,
+                    active: r.get(6)?,
+                    combo_size: r.get(7)?,
+                    combo_category_ids: serde_json::from_str(&ids).unwrap_or_default(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(Catalog {
+            categories,
+            products,
+        })
+    }
+
+    pub fn save_category(&mut self, c: &CategoryInput) -> Result<Category> {
+        let name = c.name.trim();
+        if name.is_empty() {
+            return Err(PosError::invalid("請輸入分類名稱"));
+        }
+        let color = normalize_color(&c.color)?;
+        let id = match c.id {
+            Some(id) => {
+                let n = self.conn.execute(
+                    "UPDATE categories SET name=?2, color=?3, sort_order=?4, active=?5 WHERE id=?1",
+                    params![id, name, color, c.sort_order, c.active],
+                )?;
+                if n == 0 {
+                    return Err(PosError::NotFound("此分類".into()));
+                }
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO categories(name, color, sort_order, active) VALUES (?1, ?2, ?3, ?4)",
+                    params![name, color, c.sort_order, c.active],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.catalog()?
+            .categories
+            .into_iter()
+            .find(|x| x.id == id)
+            .ok_or_else(|| PosError::NotFound("此分類".into()))
+    }
+
+    pub fn save_product(&mut self, p: &ProductInput) -> Result<Product> {
+        let name = p.name.trim();
+        if name.is_empty() {
+            return Err(PosError::invalid("請輸入商品名稱"));
+        }
+        if !(0..=crate::calc::MAX_PRICE).contains(&p.price) {
+            return Err(PosError::invalid("售價需介於 0 到 1,000,000 元"));
+        }
+        let cat_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1)",
+            [p.category_id],
+            |r| r.get(0),
+        )?;
+        if !cat_exists {
+            return Err(PosError::invalid("請選擇商品所屬分類"));
+        }
+        if !(0..=crate::calc::MAX_QTY).contains(&p.combo_size) {
+            return Err(PosError::invalid("組合件數不正確"));
+        }
+        if p.combo_size > 0 && p.combo_category_ids.is_empty() {
+            return Err(PosError::invalid("組合商品需至少選擇一個可挑選的分類"));
+        }
+        let color = match &p.color {
+            Some(c) if !c.trim().is_empty() => Some(normalize_color(c)?),
+            _ => None,
+        };
+        let combo_ids = if p.combo_size > 0 {
+            serde_json::to_string(&p.combo_category_ids)?
+        } else {
+            "[]".to_string()
+        };
+        let id = match p.id {
+            Some(id) => {
+                let n = self.conn.execute(
+                    "UPDATE products SET category_id=?2, name=?3, price=?4, color=?5, sort_order=?6,
+                     active=?7, combo_size=?8, combo_category_ids=?9 WHERE id=?1",
+                    params![
+                        id,
+                        p.category_id,
+                        name,
+                        p.price,
+                        color,
+                        p.sort_order,
+                        p.active,
+                        p.combo_size,
+                        combo_ids
+                    ],
+                )?;
+                if n == 0 {
+                    return Err(PosError::NotFound("此商品".into()));
+                }
+                id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO products(category_id, name, price, color, sort_order, active, combo_size, combo_category_ids)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        p.category_id,
+                        name,
+                        p.price,
+                        color,
+                        p.sort_order,
+                        p.active,
+                        p.combo_size,
+                        combo_ids
+                    ],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.catalog()?
+            .products
+            .into_iter()
+            .find(|x| x.id == id)
+            .ok_or_else(|| PosError::NotFound("此商品".into()))
+    }
+
+    // ───────────────────────── 交易 ─────────────────────────
+
+    /// 結帳：計算金額、編定交易序號並寫入資料庫。
+    pub fn checkout(&mut self, draft: &OrderDraft, now: NaiveDateTime) -> Result<Transaction> {
+        let c = compute(draft)?;
+        let settings = self.settings()?;
+        let date = now.date();
+        let business_date = date.format("%Y-%m-%d").to_string();
+        let now_s = now.format(TIME_FMT).to_string();
+
+        let tx = self.conn.transaction()?;
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM transactions WHERE business_date = ?1",
+            [&business_date],
+            |r| r.get(0),
+        )?;
+        let txn_no = format!("{}-{:04}", date.format("%Y%m%d"), seq);
+        tx.execute(
+            "INSERT INTO transactions(txn_no, business_date, seq, created_at, updated_at, status,
+                channel, payment, ref_no, note, cashier, pos_no,
+                subtotal, line_discount, order_discount, discount_total, total, item_qty)
+             VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                txn_no,
+                business_date,
+                seq,
+                now_s,
+                draft.channel.trim(),
+                draft.payment.trim(),
+                draft.ref_no.trim(),
+                draft.note.trim(),
+                settings.cashier,
+                settings.pos_no,
+                c.subtotal,
+                c.line_discount,
+                c.order_discount,
+                c.discount_total,
+                c.total,
+                c.item_qty
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        insert_lines(&tx, id, &c)?;
+        insert_audit(&tx, id, "create", "", &now_s, &settings.cashier, None)?;
+        tx.commit()?;
+        self.get_transaction(id)
+    }
+
+    pub fn get_transaction(&self, id: i64) -> Result<Transaction> {
+        let mut t = self
+            .conn
+            .query_row(
+                &format!("SELECT {TXN_COLS} FROM transactions WHERE id = ?1"),
+                [id],
+                row_to_txn,
+            )
+            .optional()?
+            .ok_or_else(|| PosError::NotFound("這筆交易".into()))?;
+        t.lines = self.lines_of(id)?;
+        Ok(t)
+    }
+
+    /// 列出某營業日的交易（新的在前）。
+    pub fn list_transactions(
+        &self,
+        business_date: &str,
+        include_voided: bool,
+    ) -> Result<Vec<Transaction>> {
+        let sql = format!(
+            "SELECT {TXN_COLS} FROM transactions WHERE business_date = ?1 {} ORDER BY seq DESC",
+            if include_voided {
+                ""
+            } else {
+                "AND status = 'completed'"
+            }
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut txns = stmt
+            .query_map([business_date], row_to_txn)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for t in &mut txns {
+            t.lines = self.lines_of(t.id)?;
+        }
+        Ok(txns)
+    }
+
+    /// 修改已記錄的交易內容。序號、建立時間不變，修改次數 +1。
+    pub fn update_transaction(
+        &mut self,
+        id: i64,
+        draft: &OrderDraft,
+        reason: &str,
+        now: NaiveDateTime,
+    ) -> Result<Transaction> {
+        let reason = require_reason(reason)?;
+        let before = self.get_transaction(id)?;
+        if before.status == TxnStatus::Voided {
+            return Err(PosError::invalid("已刪除的交易不能修改，請先還原"));
+        }
+        let c = compute(draft)?;
+        let cashier = self.settings()?.cashier;
+        let now_s = now.format(TIME_FMT).to_string();
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE transactions SET updated_at=?2, channel=?3, payment=?4, ref_no=?5, note=?6,
+                subtotal=?7, line_discount=?8, order_discount=?9, discount_total=?10, total=?11,
+                item_qty=?12, edit_count = edit_count + 1
+             WHERE id = ?1",
+            params![
+                id,
+                now_s,
+                draft.channel.trim(),
+                draft.payment.trim(),
+                draft.ref_no.trim(),
+                draft.note.trim(),
+                c.subtotal,
+                c.line_discount,
+                c.order_discount,
+                c.discount_total,
+                c.total,
+                c.item_qty
+            ],
+        )?;
+        tx.execute("DELETE FROM transaction_lines WHERE txn_id = ?1", [id])?;
+        insert_lines(&tx, id, &c)?;
+        insert_audit(&tx, id, "update", reason, &now_s, &cashier, Some(&before))?;
+        tx.commit()?;
+        self.get_transaction(id)
+    }
+
+    /// 刪除交易（軟刪除，保留紀錄）。
+    pub fn void_transaction(
+        &mut self,
+        id: i64,
+        reason: &str,
+        now: NaiveDateTime,
+    ) -> Result<Transaction> {
+        let reason = require_reason(reason)?;
+        let before = self.get_transaction(id)?;
+        if before.status == TxnStatus::Voided {
+            return Err(PosError::invalid("這筆交易已經刪除了"));
+        }
+        self.set_status(id, TxnStatus::Voided, reason, "void", now, &before)
+    }
+
+    /// 還原已刪除的交易。
+    pub fn restore_transaction(&mut self, id: i64, now: NaiveDateTime) -> Result<Transaction> {
+        let before = self.get_transaction(id)?;
+        if before.status != TxnStatus::Voided {
+            return Err(PosError::invalid("這筆交易沒有被刪除"));
+        }
+        self.set_status(id, TxnStatus::Completed, "", "restore", now, &before)
+    }
+
+    fn set_status(
+        &mut self,
+        id: i64,
+        status: TxnStatus,
+        reason: &str,
+        action: &str,
+        now: NaiveDateTime,
+        before: &Transaction,
+    ) -> Result<Transaction> {
+        let cashier = self.settings()?.cashier;
+        let now_s = now.format(TIME_FMT).to_string();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE transactions SET status=?2, void_reason=?3, updated_at=?4 WHERE id=?1",
+            params![id, status.as_str(), reason, now_s],
+        )?;
+        insert_audit(&tx, id, action, reason, &now_s, &cashier, Some(before))?;
+        tx.commit()?;
+        self.get_transaction(id)
+    }
+
+    pub fn audit_log(&self, txn_id: i64) -> Result<Vec<AuditEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, txn_id, action, reason, at, cashier, before_json
+             FROM transaction_audit WHERE txn_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([txn_id], |r| {
+            Ok((
+                AuditEntry {
+                    id: r.get(0)?,
+                    txn_id: r.get(1)?,
+                    action: r.get(2)?,
+                    reason: r.get(3)?,
+                    at: r.get(4)?,
+                    cashier: r.get(5)?,
+                    before: None,
+                },
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (mut entry, before) = row?;
+            if let Some(json) = before {
+                entry.before = Some(serde_json::from_str(&json)?);
+            }
+            out.push(entry);
+        }
+        Ok(out)
+    }
+
+    /// 日報表：只計入未刪除的交易。
+    pub fn daily_summary(&self, business_date: &str) -> Result<DailySummary> {
+        let all = self.list_transactions(business_date, true)?;
+        let mut s = DailySummary {
+            business_date: business_date.to_string(),
+            ..Default::default()
+        };
+        let mut channels: BTreeMap<String, SummaryBucket> = BTreeMap::new();
+        let mut payments: BTreeMap<String, SummaryBucket> = BTreeMap::new();
+        let mut products: BTreeMap<(i64, String), ProductSales> = BTreeMap::new();
+        let mut combo_items: BTreeMap<(i64, String), ProductSales> = BTreeMap::new();
+
+        for t in &all {
+            if t.status == TxnStatus::Voided {
+                s.voided_count += 1;
+                continue;
+            }
+            s.txn_count += 1;
+            s.item_qty += t.item_qty;
+            s.subtotal += t.subtotal;
+            s.discount_total += t.discount_total;
+            s.total += t.total;
+            for (map, key) in [(&mut channels, &t.channel), (&mut payments, &t.payment)] {
+                let b = map.entry(key.clone()).or_insert_with(|| SummaryBucket {
+                    key: key.clone(),
+                    ..Default::default()
+                });
+                b.count += 1;
+                b.amount += t.total;
+            }
+            for l in &t.lines {
+                let p = products
+                    .entry((l.product_id, l.name.clone()))
+                    .or_insert_with(|| ProductSales {
+                        product_id: l.product_id,
+                        name: l.name.clone(),
+                        ..Default::default()
+                    });
+                p.qty += l.qty;
+                p.amount += l.line_total;
+                if l.is_comp {
+                    p.comp_qty += l.qty;
+                    s.comp_qty += l.qty;
+                }
+                for c in &l.components {
+                    let item = combo_items
+                        .entry((c.product_id, c.name.clone()))
+                        .or_insert_with(|| ProductSales {
+                            product_id: c.product_id,
+                            name: c.name.clone(),
+                            ..Default::default()
+                        });
+                    item.qty += c.qty * l.qty;
+                    if l.is_comp {
+                        item.comp_qty += c.qty * l.qty;
+                    }
+                }
+            }
+        }
+        s.by_channel = channels.into_values().collect();
+        s.by_payment = payments.into_values().collect();
+        let mut products: Vec<_> = products.into_values().collect();
+        products.sort_by(|a, b| b.qty.cmp(&a.qty).then(b.amount.cmp(&a.amount)));
+        s.products = products;
+        let mut combo_items: Vec<_> = combo_items.into_values().collect();
+        combo_items.sort_by_key(|b| std::cmp::Reverse(b.qty));
+        s.combo_items = combo_items;
+        Ok(s)
+    }
+
+    fn lines_of(&self, txn_id: i64) -> Result<Vec<TxnLine>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT product_id, name, unit_price, qty, discount, is_comp, combo_size, components_json, gross, line_total
+             FROM transaction_lines WHERE txn_id = ?1 ORDER BY line_no",
+        )?;
+        let rows = stmt.query_map([txn_id], |r| {
+            Ok((
+                TxnLine {
+                    product_id: r.get(0)?,
+                    name: r.get(1)?,
+                    unit_price: r.get(2)?,
+                    qty: r.get(3)?,
+                    discount: r.get(4)?,
+                    is_comp: r.get(5)?,
+                    combo_size: r.get(6)?,
+                    components: vec![],
+                    gross: r.get(8)?,
+                    line_total: r.get(9)?,
+                },
+                r.get::<_, String>(7)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (mut line, json) = row?;
+            line.components = serde_json::from_str(&json)?;
+            out.push(line);
+        }
+        Ok(out)
+    }
+}
+
+const TXN_COLS: &str =
+    "id, txn_no, business_date, created_at, updated_at, status, channel, payment,
+    ref_no, note, cashier, pos_no, subtotal, line_discount, order_discount, discount_total, total,
+    item_qty, void_reason, edit_count";
+
+fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
+    Ok(Transaction {
+        id: r.get(0)?,
+        txn_no: r.get(1)?,
+        business_date: r.get(2)?,
+        created_at: r.get(3)?,
+        updated_at: r.get(4)?,
+        status: TxnStatus::parse(&r.get::<_, String>(5)?),
+        channel: r.get(6)?,
+        payment: r.get(7)?,
+        ref_no: r.get(8)?,
+        note: r.get(9)?,
+        cashier: r.get(10)?,
+        pos_no: r.get(11)?,
+        subtotal: r.get(12)?,
+        line_discount: r.get(13)?,
+        order_discount: r.get(14)?,
+        discount_total: r.get(15)?,
+        total: r.get(16)?,
+        item_qty: r.get(17)?,
+        lines: vec![],
+        void_reason: r.get(18)?,
+        edit_count: r.get(19)?,
+    })
+}
+
+fn insert_lines(tx: &rusqlite::Transaction<'_>, txn_id: i64, c: &Computed) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "INSERT INTO transaction_lines(txn_id, line_no, product_id, name, unit_price, qty, discount,
+            is_comp, combo_size, components_json, gross, line_total)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+    )?;
+    for (i, l) in c.lines.iter().enumerate() {
+        stmt.execute(params![
+            txn_id,
+            i as i64 + 1,
+            l.product_id,
+            l.name,
+            l.unit_price,
+            l.qty,
+            l.discount,
+            l.is_comp,
+            l.combo_size,
+            serde_json::to_string(&l.components)?,
+            l.gross,
+            l.line_total
+        ])?;
+    }
+    Ok(())
+}
+
+fn insert_audit(
+    tx: &rusqlite::Transaction<'_>,
+    txn_id: i64,
+    action: &str,
+    reason: &str,
+    at: &str,
+    cashier: &str,
+    before: Option<&Transaction>,
+) -> Result<()> {
+    let before_json = before.map(serde_json::to_string).transpose()?;
+    tx.execute(
+        "INSERT INTO transaction_audit(txn_id, action, reason, at, cashier, before_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![txn_id, action, reason, at, cashier, before_json],
+    )?;
+    Ok(())
+}
+
+fn require_reason(reason: &str) -> Result<&str> {
+    let r = reason.trim();
+    if r.is_empty() {
+        Err(PosError::invalid("請選擇或輸入原因"))
+    } else {
+        Ok(r)
+    }
+}
+
+fn normalize_color(c: &str) -> Result<String> {
+    let c = c.trim();
+    let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
+    if ok {
+        Ok(c.to_ascii_lowercase())
+    } else {
+        Err(PosError::invalid("顏色格式不正確"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn at(d: u32, h: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, d)
+            .unwrap()
+            .and_hms_opt(h, 0, 0)
+            .unwrap()
+    }
+
+    fn simple_draft(store: &Store, qty: i64) -> OrderDraft {
+        let p = store
+            .catalog()
+            .unwrap()
+            .products
+            .into_iter()
+            .find(|p| p.combo_size == 0)
+            .unwrap();
+        OrderDraft {
+            lines: vec![DraftLine {
+                product_id: p.id,
+                name: p.name,
+                unit_price: p.price,
+                qty,
+                discount: 0,
+                is_comp: false,
+                combo_size: 0,
+                components: vec![],
+            }],
+            order_discount: 0,
+            channel: "takeout".into(),
+            payment: "cash".into(),
+            ref_no: String::new(),
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn fresh_db_has_sample_catalog_and_settings() {
+        let s = Store::open_in_memory().unwrap();
+        let cat = s.catalog().unwrap();
+        assert!(!cat.categories.is_empty());
+        assert!(cat.products.iter().any(|p| p.combo_size > 0));
+        assert_eq!(s.settings().unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn checkout_numbers_reset_per_day() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = simple_draft(&s, 2);
+        let a = s.checkout(&d, at(3, 10)).unwrap();
+        let b = s.checkout(&d, at(3, 11)).unwrap();
+        let c = s.checkout(&d, at(4, 9)).unwrap();
+        assert_eq!(a.txn_no, "20261203-0001");
+        assert_eq!(b.txn_no, "20261203-0002");
+        assert_eq!(c.txn_no, "20261204-0001");
+        assert_eq!(a.lines.len(), 1);
+        assert_eq!(a.total, a.lines[0].unit_price * 2);
+        assert_eq!(s.list_transactions("2026-12-03", false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn update_keeps_number_and_records_audit() {
+        let mut s = Store::open_in_memory().unwrap();
+        let t = s.checkout(&simple_draft(&s, 1), at(3, 10)).unwrap();
+        let mut d = simple_draft(&s, 3);
+        d.payment = "card".into();
+        assert!(s.update_transaction(t.id, &d, "", at(3, 12)).is_err());
+        let u = s
+            .update_transaction(t.id, &d, "數量輸入錯誤", at(3, 12))
+            .unwrap();
+        assert_eq!(u.txn_no, t.txn_no);
+        assert_eq!(u.created_at, t.created_at);
+        assert_eq!(u.item_qty, 3);
+        assert_eq!(u.payment, "card");
+        assert_eq!(u.edit_count, 1);
+
+        let log = s.audit_log(t.id).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].action, "update");
+        assert_eq!(log[1].reason, "數量輸入錯誤");
+        assert_eq!(log[1].before.as_ref().unwrap().item_qty, 1);
+    }
+
+    #[test]
+    fn void_excludes_from_summary_and_can_restore() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = s.checkout(&simple_draft(&s, 1), at(3, 10)).unwrap();
+        let b = s.checkout(&simple_draft(&s, 2), at(3, 11)).unwrap();
+        assert!(s.void_transaction(a.id, " ", at(3, 12)).is_err());
+        let v = s.void_transaction(a.id, "客人取消", at(3, 12)).unwrap();
+        assert_eq!(v.status, TxnStatus::Voided);
+        assert!(s.void_transaction(a.id, "再刪一次", at(3, 12)).is_err());
+        assert!(s
+            .update_transaction(a.id, &simple_draft(&s, 1), "x", at(3, 12))
+            .is_err());
+
+        let sum = s.daily_summary("2026-12-03").unwrap();
+        assert_eq!(sum.txn_count, 1);
+        assert_eq!(sum.voided_count, 1);
+        assert_eq!(sum.total, b.total);
+        assert_eq!(sum.by_payment[0].key, "cash");
+        assert_eq!(s.list_transactions("2026-12-03", false).unwrap().len(), 1);
+        assert_eq!(s.list_transactions("2026-12-03", true).unwrap().len(), 2);
+
+        let r = s.restore_transaction(a.id, at(3, 13)).unwrap();
+        assert_eq!(r.status, TxnStatus::Completed);
+        assert_eq!(s.daily_summary("2026-12-03").unwrap().txn_count, 2);
+    }
+
+    #[test]
+    fn summary_counts_combo_contents() {
+        let mut s = Store::open_in_memory().unwrap();
+        let box6 = s
+            .catalog()
+            .unwrap()
+            .products
+            .into_iter()
+            .find(|p| p.combo_size == 6)
+            .unwrap();
+        let draft = OrderDraft {
+            lines: vec![DraftLine {
+                product_id: box6.id,
+                name: box6.name.clone(),
+                unit_price: box6.price,
+                qty: 2,
+                discount: 0,
+                is_comp: false,
+                combo_size: 6,
+                components: vec![
+                    ComboComponent {
+                        product_id: 1,
+                        name: "原味糖霜".into(),
+                        qty: 4,
+                    },
+                    ComboComponent {
+                        product_id: 2,
+                        name: "巧克力".into(),
+                        qty: 2,
+                    },
+                ],
+            }],
+            order_discount: 0,
+            channel: "takeout".into(),
+            payment: "cash".into(),
+            ref_no: String::new(),
+            note: String::new(),
+        };
+        s.checkout(&draft, at(3, 10)).unwrap();
+        let sum = s.daily_summary("2026-12-03").unwrap();
+        assert_eq!(sum.products[0].qty, 2);
+        assert_eq!(sum.combo_items[0].name, "原味糖霜");
+        assert_eq!(sum.combo_items[0].qty, 8);
+        assert_eq!(sum.combo_items[1].qty, 4);
+    }
+
+    #[test]
+    fn catalog_and_settings_validation() {
+        let mut s = Store::open_in_memory().unwrap();
+        let c = s
+            .save_category(&CategoryInput {
+                id: None,
+                name: " 季節限定 ".into(),
+                color: "#AABBCC".into(),
+                sort_order: 9,
+                active: true,
+            })
+            .unwrap();
+        assert_eq!(c.name, "季節限定");
+        assert_eq!(c.color, "#aabbcc");
+        let mut p = ProductInput {
+            id: None,
+            category_id: c.id,
+            name: "聖誕限定".into(),
+            price: 60,
+            color: None,
+            sort_order: 0,
+            active: true,
+            combo_size: 0,
+            combo_category_ids: vec![],
+        };
+        let saved = s.save_product(&p).unwrap();
+        p.id = Some(saved.id);
+        p.price = -1;
+        assert!(s.save_product(&p).is_err());
+        p.price = 65;
+        p.combo_size = 4;
+        assert!(s.save_product(&p).is_err(), "組合需指定來源分類");
+        p.combo_category_ids = vec![c.id];
+        assert_eq!(s.save_product(&p).unwrap().combo_size, 4);
+        p.category_id = 9999;
+        assert!(s.save_product(&p).is_err());
+
+        let mut st = s.settings().unwrap();
+        st.cashier = "林小明".into();
+        assert_eq!(s.save_settings(&st).unwrap().cashier, "林小明");
+        st.pos_no = "".into();
+        assert!(s.save_settings(&st).is_err());
+    }
+
+    #[test]
+    fn reopening_file_keeps_data() {
+        let dir = std::env::temp_dir().join(format!("pos-core-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pos.sqlite3");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut s = Store::open(&path).unwrap();
+            let d = simple_draft(&s, 1);
+            s.checkout(&d, at(3, 10)).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.list_transactions("2026-12-03", true).unwrap().len(), 1);
+        let backup = dir.join("backup.sqlite3");
+        s.backup_to(&backup).unwrap();
+        let b = Store::open(&backup).unwrap();
+        assert_eq!(b.list_transactions("2026-12-03", true).unwrap().len(), 1);
+        // 重新開啟時不可重複放入範例商品
+        let n = s.catalog().unwrap().categories.len();
+        assert_eq!(
+            n,
+            Store::open_in_memory()
+                .unwrap()
+                .catalog()
+                .unwrap()
+                .categories
+                .len()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

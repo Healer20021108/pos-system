@@ -1,0 +1,174 @@
+//! 桌面殼：把 `pos-core` 的功能包成前端可呼叫的指令。
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::Local;
+use pos_core::{
+    AuditEntry, Catalog, Category, CategoryInput, DailySummary, OrderDraft, Product, ProductInput,
+    Settings, Store, Transaction,
+};
+use serde::Serialize;
+use tauri::{Manager, State};
+
+/// 保留的每日備份份數。
+const KEEP_BACKUPS: usize = 30;
+
+struct AppState {
+    store: Mutex<Store>,
+    data_dir: PathBuf,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn with_store<T>(
+    state: &State<'_, AppState>,
+    f: impl FnOnce(&mut Store) -> pos_core::Result<T>,
+) -> CmdResult<T> {
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| "系統忙碌中，請重新開啟程式".to_string())?;
+    f(&mut store).map_err(|e| e.to_string())
+}
+
+fn now() -> chrono::NaiveDateTime {
+    Local::now().naive_local()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Bootstrap {
+    settings: Settings,
+    catalog: Catalog,
+    today: String,
+    data_dir: String,
+}
+
+#[tauri::command]
+fn bootstrap(state: State<'_, AppState>) -> CmdResult<Bootstrap> {
+    let data_dir = state.data_dir.to_string_lossy().to_string();
+    with_store(&state, |s| {
+        Ok(Bootstrap {
+            settings: s.settings()?,
+            catalog: s.catalog()?,
+            today: Local::now().format("%Y-%m-%d").to_string(),
+            data_dir,
+        })
+    })
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<Settings> {
+    with_store(&state, |s| s.save_settings(&settings))
+}
+
+#[tauri::command]
+fn save_category(state: State<'_, AppState>, input: CategoryInput) -> CmdResult<Category> {
+    with_store(&state, |s| s.save_category(&input))
+}
+
+#[tauri::command]
+fn save_product(state: State<'_, AppState>, input: ProductInput) -> CmdResult<Product> {
+    with_store(&state, |s| s.save_product(&input))
+}
+
+#[tauri::command]
+fn checkout(state: State<'_, AppState>, draft: OrderDraft) -> CmdResult<Transaction> {
+    with_store(&state, |s| s.checkout(&draft, now()))
+}
+
+#[tauri::command]
+fn list_transactions(
+    state: State<'_, AppState>,
+    date: String,
+    include_voided: bool,
+) -> CmdResult<Vec<Transaction>> {
+    with_store(&state, |s| s.list_transactions(&date, include_voided))
+}
+
+#[tauri::command]
+fn update_transaction(
+    state: State<'_, AppState>,
+    id: i64,
+    draft: OrderDraft,
+    reason: String,
+) -> CmdResult<Transaction> {
+    with_store(&state, |s| s.update_transaction(id, &draft, &reason, now()))
+}
+
+#[tauri::command]
+fn void_transaction(state: State<'_, AppState>, id: i64, reason: String) -> CmdResult<Transaction> {
+    with_store(&state, |s| s.void_transaction(id, &reason, now()))
+}
+
+#[tauri::command]
+fn restore_transaction(state: State<'_, AppState>, id: i64) -> CmdResult<Transaction> {
+    with_store(&state, |s| s.restore_transaction(id, now()))
+}
+
+#[tauri::command]
+fn audit_log(state: State<'_, AppState>, id: i64) -> CmdResult<Vec<AuditEntry>> {
+    with_store(&state, |s| s.audit_log(id))
+}
+
+#[tauri::command]
+fn daily_summary(state: State<'_, AppState>, date: String) -> CmdResult<DailySummary> {
+    with_store(&state, |s| s.daily_summary(&date))
+}
+
+/// 每天第一次開啟時備份資料庫，並只保留最近 `KEEP_BACKUPS` 份。
+fn daily_backup(store: &Store, data_dir: &Path) -> std::io::Result<()> {
+    let dir = data_dir.join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("pos-{}.sqlite3", Local::now().format("%Y%m%d")));
+    if !target.exists() {
+        if let Err(e) = store.backup_to(&target) {
+            eprintln!("備份失敗：{e}");
+        }
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "sqlite3"))
+        .collect();
+    files.sort();
+    if files.len() > KEEP_BACKUPS {
+        for old in &files[..files.len() - KEEP_BACKUPS] {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let store = Store::open(data_dir.join("pos.sqlite3"))?;
+            if let Err(e) = daily_backup(&store, &data_dir) {
+                eprintln!("備份失敗：{e}");
+            }
+            app.manage(AppState {
+                store: Mutex::new(store),
+                data_dir,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            save_settings,
+            save_category,
+            save_product,
+            checkout,
+            list_transactions,
+            update_transaction,
+            void_transaction,
+            restore_transaction,
+            audit_log,
+            daily_summary,
+        ])
+        .run(tauri::generate_context!())
+        .expect("無法啟動 POS 程式");
+}

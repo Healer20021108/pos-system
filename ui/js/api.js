@@ -1,0 +1,29 @@
+// 前端與 Rust 後端的介面。
+// 在桌面程式（Tauri）中呼叫 Rust；直接用瀏覽器開啟時改用 mock.js 的試用資料。
+
+import * as mock from './mock.js';
+
+const tauri = window.__TAURI__?.core;
+export const isDemo = !tauri;
+
+async function call(cmd, args = {}) {
+  try {
+    return tauri ? await tauri.invoke(cmd, args) : await mock.invoke(cmd, args);
+  } catch (e) {
+    throw new Error(typeof e === 'string' ? e : e?.message || String(e));
+  }
+}
+
+export const api = {
+  bootstrap: () => call('bootstrap'),
+  saveSettings: (settings) => call('save_settings', { settings }),
+  saveCategory: (input) => call('save_category', { input }),
+  saveProduct: (input) => call('save_product', { input }),
+  checkout: (draft) => call('checkout', { draft }),
+  listTransactions: (date, includeVoided) => call('list_transactions', { date, includeVoided }),
+  updateTransaction: (id, draft, reason) => call('update_transaction', { id, draft, reason }),
+  voidTransaction: (id, reason) => call('void_transaction', { id, reason }),
+  restoreTransaction: (id) => call('restore_transaction', { id }),
+  auditLog: (id) => call('audit_log', { id }),
+  dailySummary: (date) => call('daily_summary', { date }),
+};

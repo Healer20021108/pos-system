@@ -1,0 +1,19 @@
+name: 測試
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    name: Rust 核心測試
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p pos-core --all-targets -- -D warnings
+      - run: cargo test -p pos-core

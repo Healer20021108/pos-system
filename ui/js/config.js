@@ -1,0 +1,33 @@
+// 可依門市需求調整的選項。代碼（code）會存進資料庫，請勿任意更改已使用的代碼。
+
+/** 銷售方式 */
+export const CHANNELS = [
+  { code: 'takeout', label: '外帶' },
+  { code: 'dinein', label: '內用' },
+  { code: 'ubereats', label: 'Uber Eats', payment: 'platform' },
+  { code: 'foodpanda', label: 'foodpanda', payment: 'platform' },
+];
+
+/** 付款方式（僅作紀錄，實際收款由百貨 POS 處理） */
+export const PAYMENTS = [
+  { code: 'cash', label: '現金' },
+  { code: 'card', label: '信用卡' },
+  { code: 'epay', label: '電子支付' },
+  { code: 'mall', label: '百貨禮券／點數' },
+  { code: 'platform', label: '外送平台' },
+  { code: 'other', label: '其他' },
+];
+
+export const EDIT_REASONS = ['數量輸錯', '品項輸錯', '折扣輸錯', '付款／銷售方式輸錯', '客人加點或退換'];
+export const VOID_REASONS = ['客人取消', '重複輸入', '輸入錯誤需重打', '測試交易'];
+
+/** 按鍵顏色選擇 */
+export const COLORS = [
+  '#c0504d', '#a8322a', '#d17a22', '#b8860b', '#6a8f2f', '#2e8b57',
+  '#2a9d8f', '#4f81bd', '#3a5ba0', '#8064a2', '#b0507f', '#6b7280',
+];
+
+/** 數量上限，與 Rust 端 calc::MAX_QTY 一致 */
+export const MAX_QTY = 999;
+
+export const label = (list, code) => list.find((x) => x.code === code)?.label ?? code;

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>POS 門市紀錄系統</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <!-- 頂端資訊列 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo">POS</span>
+        <span id="store-name">—</span>
+        <span class="topbar-meta">機號 <b id="pos-no">—</b></span>
+        <span class="topbar-meta">收銀員 <b id="cashier">—</b></span>
+        <span id="demo-badge" class="demo-badge" hidden>瀏覽器試用模式</span>
+      </div>
+      <div class="topbar-right">
+        <span id="clock" class="clock">—</span>
+        <button class="top-btn" id="btn-report">日報表</button>
+        <button class="top-btn" id="btn-settings">商品／系統設定</button>
+      </div>
+    </header>
+
+    <!-- 修改交易時顯示 -->
+    <div id="edit-banner" class="edit-banner" hidden>
+      <span>✎ 正在修改交易 <b id="edit-txn-no"></b>（原應收 <b id="edit-orig-total"></b>）— 調整完成後按「儲存修改」</span>
+      <button class="banner-btn" id="btn-cancel-edit">取消修改</button>
+    </div>
+
+    <main class="workspace">
+      <!-- 左側：交易內容 + 功能鍵 + 數字鍵 -->
+      <section class="left">
+        <div class="cart">
+          <div class="cart-head">
+            <span class="cart-title">目前交易</span>
+            <div class="channels" id="channels" role="radiogroup" aria-label="銷售方式"></div>
+          </div>
+          <div class="cart-table-wrap" id="cart-wrap">
+            <table class="cart-table">
+              <colgroup>
+                <col class="c-no"><col class="c-name"><col class="c-qty"><col class="c-price"><col class="c-disc"><col class="c-sub">
+              </colgroup>
+              <thead>
+                <tr><th>#</th><th>品名</th><th>數量</th><th>單價</th><th>折扣</th><th>小計</th></tr>
+              </thead>
+              <tbody id="cart-body"></tbody>
+            </table>
+            <div class="cart-empty" id="cart-empty">
+              <div class="cart-empty-icon">🛒</div>
+              <div>點選右側商品開始點單</div>
+              <div class="hint">小技巧：先按數字再點商品，可一次加入多個</div>
+            </div>
+          </div>
+          <div class="cart-tools">
+            <button class="tool" id="btn-prev" title="上一項（↑）">▲ 上一項</button>
+            <button class="tool" id="btn-next" title="下一項（↓）">▼ 下一項</button>
+            <button class="tool tool-qty" id="btn-minus" title="數量 −1（−）">－</button>
+            <button class="tool tool-qty" id="btn-plus" title="數量 +1（+）">＋</button>
+            <div class="order-discount" id="order-discount-tag" hidden></div>
+          </div>
+          <div class="totals">
+            <div class="totals-cell"><span>件數</span><b id="t-qty">0</b></div>
+            <div class="totals-cell"><span>原價</span><b id="t-sub">0</b></div>
+            <div class="totals-cell discount"><span>折扣</span><b id="t-disc">0</b></div>
+            <div class="totals-cell grand"><span>應收</span><b id="t-total">$0</b></div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <div class="fn-keys">
+            <button class="fn" id="fn-history"><span class="fn-icon">🔍</span>交易查詢</button>
+            <button class="fn" id="fn-remove"><span class="fn-icon">✕</span>移除品項</button>
+            <button class="fn danger" id="fn-clear"><span class="fn-icon">🗑</span>清除交易</button>
+            <button class="fn" id="fn-discount"><span class="fn-icon">％</span>折扣</button>
+            <button class="fn" id="fn-comp"><span class="fn-icon">🎁</span>招待</button>
+            <button class="fn" id="fn-combo"><span class="fn-icon">▦</span>組合設定</button>
+            <button class="fn checkout" id="fn-checkout"><span id="checkout-label">結帳</span><small id="checkout-sub">Enter</small></button>
+          </div>
+          <div class="numpad">
+            <div class="num-display" id="num-display">
+              <span class="num-hint" id="num-hint">輸入數量</span>
+              <span class="num-value" id="num-value"></span>
+            </div>
+            <div class="num-keys" id="num-keys">
+              <button class="nk" data-k="7">7</button><button class="nk" data-k="8">8</button><button class="nk" data-k="9">9</button><button class="nk nk-op" data-k="back" title="倒退（Backspace）">⌫</button>
+              <button class="nk" data-k="4">4</button><button class="nk" data-k="5">5</button><button class="nk" data-k="6">6</button><button class="nk nk-op nk-clear" data-k="clear" title="清除（Esc）">C</button>
+              <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button><button class="nk nk-op nk-qty" data-k="qty" title="把數字設為選取品項的數量（*）">數量</button>
+              <button class="nk nk-zero" data-k="0">0</button><button class="nk" data-k="00">00</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右側：點單區 -->
+      <section class="right">
+        <nav class="categories" id="categories" aria-label="分類"></nav>
+        <div class="products" id="products"></div>
+        <footer class="statusbar">
+          <span id="status-last">尚未結帳</span>
+          <span id="status-today"></span>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
