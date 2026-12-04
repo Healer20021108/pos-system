@@ -72,6 +72,17 @@ function nowStr() {
   return `${todayStr(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 const fail = (msg) => { throw msg; };
+
+/** 查詢區間檢查（同 Rust 端）：YYYY-MM-DD、開始不晚於結束、最多 366 天 */
+const MAX_RANGE_DAYS = 366;
+function checkRange(from, to) {
+  const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`));
+  if (!ok(from)) fail(`日期格式不正確：${from}`);
+  if (!ok(to)) fail(`日期格式不正確：${to}`);
+  if (from > to) fail('開始日期不可晚於結束日期');
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 + 1;
+  if (days > MAX_RANGE_DAYS) fail(`查詢區間最多 ${MAX_RANGE_DAYS} 天`);
+}
 const sortByOrder = (a, b) => a.sortOrder - b.sortOrder || a.id - b.id;
 
 function compute(d) {
@@ -201,10 +212,13 @@ const handlers = {
     audit(t, 'create', '', null);
     return t;
   },
-  list_transactions: ({ date, includeVoided }) =>
-    db.transactions
-      .filter((t) => t.businessDate === date && (includeVoided || t.status === 'completed'))
-      .sort((a, b) => b.seq - a.seq),
+  list_transactions: ({ date, includeVoided }) => handlers.list_transactions_range({ from: date, to: date, includeVoided }),
+  list_transactions_range: ({ from, to, includeVoided }) => {
+    checkRange(from, to);
+    return db.transactions
+      .filter((t) => t.businessDate >= from && t.businessDate <= to && (includeVoided || t.status === 'completed'))
+      .sort((a, b) => b.businessDate.localeCompare(a.businessDate) || b.seq - a.seq);
+  },
   update_transaction: ({ id, draft, reason }) => {
     if (!reason?.trim()) fail('請選擇或輸入原因');
     const t = getTxn(id);
@@ -236,8 +250,10 @@ const handlers = {
     return t;
   },
   audit_log: ({ id }) => db.audit.filter((a) => a.txnId === id),
-  daily_summary: ({ date }) => {
-    const all = db.transactions.filter((t) => t.businessDate === date);
+  daily_summary: ({ date }) => handlers.summary_range({ from: date, to: date }),
+  summary_range: ({ from, to }) => {
+    checkRange(from, to);
+    const all = db.transactions.filter((t) => t.businessDate >= from && t.businessDate <= to);
     const ok = all.filter((t) => t.status === 'completed');
     const bucket = (key) => {
       const m = new Map();
@@ -267,9 +283,9 @@ const handlers = {
     }
     const sum = (k) => ok.reduce((s, t) => s + t[k], 0);
     return {
-      businessDate: date, txnCount: ok.length, voidedCount: all.length - ok.length,
+      businessDate: from, endDate: to, txnCount: ok.length, voidedCount: all.length - ok.length,
       itemQty: sum('itemQty'), subtotal: sum('subtotal'), discountTotal: sum('discountTotal'), total: sum('total'),
-      compQty, boxDiscount: sum('boxDiscount'), byChannel: bucket('channel'), byPayment: bucket('payment'),
+      compQty, boxDiscount: sum('boxDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: bucket('payment'),
       boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || a.kind.localeCompare(b.kind))
         .map(({ key, count, amount }) => ({ key, count, amount })),
       products: [...prods.values()].sort((a, b) => b.qty - a.qty || b.amount - a.amount),

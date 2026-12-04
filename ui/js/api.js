@@ -22,9 +22,11 @@ export const api = {
   saveProduct: (input) => call('save_product', { input }),
   checkout: (draft) => call('checkout', { draft }),
   listTransactions: (date, includeVoided) => call('list_transactions', { date, includeVoided }),
+  listTransactionsRange: (from, to, includeVoided) => call('list_transactions_range', { from, to, includeVoided }),
   updateTransaction: (id, draft, reason) => call('update_transaction', { id, draft, reason }),
   voidTransaction: (id, reason) => call('void_transaction', { id, reason }),
   restoreTransaction: (id) => call('restore_transaction', { id }),
   auditLog: (id) => call('audit_log', { id }),
   dailySummary: (date) => call('daily_summary', { date }),
+  rangeSummary: (from, to) => call('summary_range', { from, to }),
 };

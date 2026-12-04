@@ -95,6 +95,18 @@ fn list_transactions(
 }
 
 #[tauri::command]
+fn list_transactions_range(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+    include_voided: bool,
+) -> CmdResult<Vec<Transaction>> {
+    with_store(&state, |s| {
+        s.list_transactions_between(&from, &to, include_voided)
+    })
+}
+
+#[tauri::command]
 fn update_transaction(
     state: State<'_, AppState>,
     id: i64,
@@ -122,6 +134,11 @@ fn audit_log(state: State<'_, AppState>, id: i64) -> CmdResult<Vec<AuditEntry>> 
 #[tauri::command]
 fn daily_summary(state: State<'_, AppState>, date: String) -> CmdResult<DailySummary> {
     with_store(&state, |s| s.daily_summary(&date))
+}
+
+#[tauri::command]
+fn summary_range(state: State<'_, AppState>, from: String, to: String) -> CmdResult<DailySummary> {
+    with_store(&state, |s| s.summary_between(&from, &to))
 }
 
 /// 每天第一次開啟時備份資料庫，並只保留最近 `KEEP_BACKUPS` 份。
@@ -171,11 +188,13 @@ pub fn run() {
             save_product,
             checkout,
             list_transactions,
+            list_transactions_range,
             update_transaction,
             void_transaction,
             restore_transaction,
             audit_log,
             daily_summary,
+            summary_range,
         ])
         .run(tauri::generate_context!())
         .expect("無法啟動 POS 程式");

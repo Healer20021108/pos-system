@@ -3,10 +3,10 @@
 //! - 交易「刪除」為軟刪除：標記為已刪除並保留內容，日報表不計入，可還原。
 //! - 每次建立、修改、刪除、還原都寫入異動紀錄，並保存異動前的完整內容。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::calc::{compute, Computed, PricingContext};
@@ -573,8 +573,20 @@ impl Store {
         business_date: &str,
         include_voided: bool,
     ) -> Result<Vec<Transaction>> {
+        self.list_transactions_between(business_date, business_date, include_voided)
+    }
+
+    /// 列出一段期間（含起訖日）的交易，新的在前。最多查詢 [`MAX_RANGE_DAYS`] 天。
+    pub fn list_transactions_between(
+        &self,
+        from: &str,
+        to: &str,
+        include_voided: bool,
+    ) -> Result<Vec<Transaction>> {
+        check_range(from, to)?;
         let sql = format!(
-            "SELECT {TXN_COLS} FROM transactions WHERE business_date = ?1 {} ORDER BY seq DESC",
+            "SELECT {TXN_COLS} FROM transactions WHERE business_date BETWEEN ?1 AND ?2 {}
+             ORDER BY business_date DESC, seq DESC",
             if include_voided {
                 ""
             } else {
@@ -583,10 +595,12 @@ impl Store {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let mut txns = stmt
-            .query_map([business_date], row_to_txn)?
+            .query_map([from, to], row_to_txn)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // 一次讀出整段期間的明細，避免每筆交易各查一次
+        let mut lines = self.lines_between(from, to)?;
         for t in &mut txns {
-            t.lines = self.lines_of(t.id)?;
+            t.lines = lines.remove(&t.id).unwrap_or_default();
         }
         Ok(txns)
     }
@@ -717,11 +731,18 @@ impl Store {
 
     /// 日報表：只計入未刪除的交易。
     pub fn daily_summary(&self, business_date: &str) -> Result<DailySummary> {
-        let all = self.list_transactions(business_date, true)?;
+        self.summary_between(business_date, business_date)
+    }
+
+    /// 期間報表（含起訖日）：只計入未刪除的交易；另附逐日的筆數與金額。
+    pub fn summary_between(&self, from: &str, to: &str) -> Result<DailySummary> {
+        let all = self.list_transactions_between(from, to, true)?;
         let mut s = DailySummary {
-            business_date: business_date.to_string(),
+            business_date: from.to_string(),
+            end_date: to.to_string(),
             ..Default::default()
         };
+        let mut days: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut channels: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut payments: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut products: BTreeMap<(i64, String), ProductSales> = BTreeMap::new();
@@ -733,6 +754,14 @@ impl Store {
                 continue;
             }
             s.txn_count += 1;
+            let day = days
+                .entry(t.business_date.clone())
+                .or_insert_with(|| SummaryBucket {
+                    key: t.business_date.clone(),
+                    ..Default::default()
+                });
+            day.count += 1;
+            day.amount += t.total;
             s.item_qty += t.item_qty;
             s.subtotal += t.subtotal;
             s.discount_total += t.discount_total;
@@ -772,6 +801,7 @@ impl Store {
                 }
             }
         }
+        s.by_date = days.into_values().collect();
         s.by_channel = channels.into_values().collect();
         s.by_payment = payments.into_values().collect();
         let mut products: Vec<_> = products.into_values().collect();
@@ -782,35 +812,86 @@ impl Store {
     }
 
     fn lines_of(&self, txn_id: i64) -> Result<Vec<TxnLine>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT product_id, name, unit_price, qty, discount, is_comp, combo_size, components_json, gross, line_total
-             FROM transaction_lines WHERE txn_id = ?1 ORDER BY line_no",
-        )?;
-        let rows = stmt.query_map([txn_id], |r| {
-            Ok((
-                TxnLine {
-                    product_id: r.get(0)?,
-                    name: r.get(1)?,
-                    unit_price: r.get(2)?,
-                    qty: r.get(3)?,
-                    discount: r.get(4)?,
-                    is_comp: r.get(5)?,
-                    combo_size: r.get(6)?,
-                    components: vec![],
-                    gross: r.get(8)?,
-                    line_total: r.get(9)?,
-                },
-                r.get::<_, String>(7)?,
-            ))
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT txn_id, {LINE_COLS} FROM transaction_lines WHERE txn_id = ?1 ORDER BY line_no"
+        ))?;
+        let rows = stmt.query_map([txn_id], row_to_line)?;
         let mut out = Vec::new();
         for row in rows {
-            let (mut line, json) = row?;
-            line.components = serde_json::from_str(&json)?;
-            out.push(line);
+            out.push(parse_line(row?)?.1);
         }
         Ok(out)
     }
+
+    /// 一段期間內所有交易的明細，依交易編號分組。
+    fn lines_between(&self, from: &str, to: &str) -> Result<HashMap<i64, Vec<TxnLine>>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT txn_id, {LINE_COLS} FROM transaction_lines
+             WHERE txn_id IN (SELECT id FROM transactions WHERE business_date BETWEEN ?1 AND ?2)
+             ORDER BY txn_id, line_no"
+        ))?;
+        let rows = stmt.query_map([from, to], row_to_line)?;
+        let mut out: HashMap<i64, Vec<TxnLine>> = HashMap::new();
+        for row in rows {
+            let (txn_id, line) = parse_line(row?)?;
+            out.entry(txn_id).or_default().push(line);
+        }
+        Ok(out)
+    }
+}
+
+/// 查詢區間最多幾天（含起訖日）。
+pub const MAX_RANGE_DAYS: i64 = 366;
+
+/// 檢查查詢區間：日期格式 YYYY-MM-DD、開始不晚於結束、最多 [`MAX_RANGE_DAYS`] 天。
+fn check_range(from: &str, to: &str) -> Result<()> {
+    // 營業日以字串比較，必須是補零的 YYYY-MM-DD（例如 2026-12-01，不接受 2026-12-1）
+    let parse = |d: &str| {
+        NaiveDate::parse_from_str(d, "%Y-%m-%d")
+            .ok()
+            .filter(|x| x.format("%Y-%m-%d").to_string() == d)
+            .ok_or_else(|| PosError::invalid(format!("日期格式不正確：{d}")))
+    };
+    let (a, b) = (parse(from)?, parse(to)?);
+    if a > b {
+        return Err(PosError::invalid("開始日期不可晚於結束日期"));
+    }
+    if (b - a).num_days() + 1 > MAX_RANGE_DAYS {
+        return Err(PosError::invalid(format!(
+            "查詢區間最多 {MAX_RANGE_DAYS} 天"
+        )));
+    }
+    Ok(())
+}
+
+const LINE_COLS: &str = "product_id, name, unit_price, qty, discount, is_comp, combo_size,
+    components_json, gross, line_total";
+
+type LineRow = (i64, TxnLine, String);
+
+/// 明細列（第 0 欄為交易編號，其餘依 [`LINE_COLS`]）；組合內容另外以 [`parse_line`] 解析。
+fn row_to_line(r: &Row<'_>) -> rusqlite::Result<LineRow> {
+    Ok((
+        r.get(0)?,
+        TxnLine {
+            product_id: r.get(1)?,
+            name: r.get(2)?,
+            unit_price: r.get(3)?,
+            qty: r.get(4)?,
+            discount: r.get(5)?,
+            is_comp: r.get(6)?,
+            combo_size: r.get(7)?,
+            components: vec![],
+            gross: r.get(9)?,
+            line_total: r.get(10)?,
+        },
+        r.get(8)?,
+    ))
+}
+
+fn parse_line((txn_id, mut line, json): LineRow) -> Result<(i64, TxnLine)> {
+    line.components = serde_json::from_str(&json)?;
+    Ok((txn_id, line))
 }
 
 const TXN_COLS: &str =
@@ -1047,6 +1128,74 @@ mod tests {
         assert_eq!(a.lines.len(), 1);
         assert_eq!(a.total, a.lines[0].unit_price * 2);
         assert_eq!(s.list_transactions("2026-12-03", false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn range_listing_and_summary() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = simple_draft(&s, 2);
+        let a = s.checkout(&d, at(1, 10)).unwrap();
+        s.checkout(&d, at(3, 10)).unwrap();
+        let c = s.checkout(&d, at(3, 11)).unwrap();
+        s.checkout(&d, at(5, 9)).unwrap();
+        s.void_transaction(c.id, "測試交易", at(3, 12)).unwrap();
+
+        // 依日期、序號由新到舊，明細一併帶出
+        let list = s
+            .list_transactions_between("2026-12-01", "2026-12-03", true)
+            .unwrap();
+        let nos: Vec<_> = list.iter().map(|t| t.txn_no.as_str()).collect();
+        assert_eq!(nos, ["20261203-0002", "20261203-0001", "20261201-0001"]);
+        assert!(list
+            .iter()
+            .all(|t| t.lines.len() == 1 && t.lines[0].qty == 2));
+        let ok = s
+            .list_transactions_between("2026-12-01", "2026-12-03", false)
+            .unwrap();
+        assert_eq!(ok.len(), 2);
+
+        // 期間報表：不含已刪除，附逐日統計
+        let sum = s.summary_between("2026-12-01", "2026-12-05").unwrap();
+        assert_eq!(
+            (sum.business_date.as_str(), sum.end_date.as_str()),
+            ("2026-12-01", "2026-12-05")
+        );
+        assert_eq!((sum.txn_count, sum.voided_count), (3, 1));
+        assert_eq!(sum.total, a.total * 3);
+        assert_eq!(sum.products[0].qty, 6);
+        let days: Vec<_> = sum
+            .by_date
+            .iter()
+            .map(|b| (b.key.as_str(), b.count, b.amount))
+            .collect();
+        assert_eq!(
+            days,
+            [
+                ("2026-12-01", 1, a.total),
+                ("2026-12-03", 1, a.total),
+                ("2026-12-05", 1, a.total)
+            ]
+        );
+
+        // 單日報表沿用同一套計算
+        let day = s.daily_summary("2026-12-03").unwrap();
+        assert_eq!(
+            (day.end_date.as_str(), day.txn_count, day.voided_count),
+            ("2026-12-03", 1, 1)
+        );
+
+        // 區間檢查
+        assert!(s
+            .list_transactions_between("2026-12-05", "2026-12-01", true)
+            .is_err());
+        assert!(s
+            .list_transactions_between("2026-12-1", "2026-12-05", true)
+            .is_err());
+        assert!(s.summary_between("2025-01-01", "2026-12-31").is_err());
+        assert!(
+            s.summary_between("2025-12-31", "2026-12-31").is_ok(),
+            "366 天"
+        );
     }
 
     #[test]

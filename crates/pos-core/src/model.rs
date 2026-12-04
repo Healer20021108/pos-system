@@ -385,7 +385,11 @@ pub struct ProductSales {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailySummary {
+    /// 開始日期（單日報表即為該日）。
     pub business_date: String,
+    /// 結束日期（含）；單日報表與開始日期相同。
+    #[serde(default)]
+    pub end_date: String,
     pub txn_count: i64,
     pub voided_count: i64,
     pub item_qty: i64,
@@ -396,6 +400,9 @@ pub struct DailySummary {
     pub box_discount: i64,
     /// 盒子使用數量：key 例如 `12-mixed`、`6-plain`、`3-three`；amount 為優惠金額。
     pub box_usage: Vec<SummaryBucket>,
+    /// 逐日統計：key 為營業日（YYYY-MM-DD），只列出有交易的日期。
+    #[serde(default)]
+    pub by_date: Vec<SummaryBucket>,
     pub by_channel: Vec<SummaryBucket>,
     pub by_payment: Vec<SummaryBucket>,
     pub products: Vec<ProductSales>,

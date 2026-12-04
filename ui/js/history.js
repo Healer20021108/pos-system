@@ -1,12 +1,13 @@
-// 交易查詢：依日期瀏覽、搜尋與篩選（品項／付款方式／銷售方式）、查看明細、修改、刪除／還原、異動紀錄，以及日報表。
+// 交易查詢：依日期或日期區間瀏覽、搜尋與篩選（品項／付款方式／銷售方式）、查看明細、修改、刪除／還原、異動紀錄，以及報表。
 
-import { h, money, minus, dollars, todayStr, shiftDate, weekday, componentsText } from './util.js';
+import { h, money, minus, dollars, todayStr, weekday, componentsText } from './util.js';
 import { openModal, btn, reasonDialog, confirmDialog, toast } from './ui.js';
 import { api } from './api.js';
 import { CHANNELS, PAYMENTS, VOID_REASONS, label } from './config.js';
 import { boxLabel, boxKeyLabel } from './boxes.js';
 import { icon } from './icons.js';
 import { state } from './store.js';
+import { presets, presetLabel, shiftRange, rangeError, rangeText, dayCount, shortDate } from './range.js';
 
 const ACTION_TEXT = { create: '建立', update: '修改', void: '刪除', restore: '還原' };
 
@@ -20,22 +21,22 @@ const timeOf = (s) => s.slice(11, 16);
 export function openHistory({ onEdit, tab = 'list' } = {}) {
   const ui = {
     tab,
-    date: todayStr(),
+    from: todayStr(), // 查詢區間（含起訖日）；單日時 from = to
+    to: todayStr(),
+    draft: null, // 自訂區間編輯中的 { from, to, error }
     includeVoided: true,
     search: '',
     txns: [],
     summary: null,
     selectedId: null,
     audit: [],
-    popover: null, // 目前展開的篩選：'products' | 'payments' | 'channels'
+    popover: null, // 目前展開的選單：'dates' | 'products' | 'payments' | 'channels'
     popCat: null, // 品項篩選目前顯示的分類
   };
-  // 篩選條件（多選）：同一類為「任一符合」，不同類之間為「同時符合」；換日期時保留
+  // 篩選條件（多選）：同一類為「任一符合」，不同類之間為「同時符合」；換日期區間時保留
   const F = { products: new Set(), payments: new Set(), channels: new Set() };
 
   const root = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } });
-  const dateInput = h('input', { class: 'input', type: 'date', value: ui.date, max: todayStr() });
-  dateInput.addEventListener('change', () => { if (dateInput.value) setDate(dateInput.value); });
   const searchInput = h('input', { class: 'input', type: 'search', placeholder: '搜尋序號／品名／單號／備註' });
   searchInput.addEventListener('input', () => { ui.search = searchInput.value.trim(); renderMain(); });
   const searchBox = h('label', { class: 'search-box' }, icon('search', 18), searchInput);
@@ -44,18 +45,14 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
   const voidLabel = h('label', { class: 'toggle', id: 'void-toggle' }, voidToggle, '顯示已刪除');
 
   const tabsEl = h('div', { class: 'tabs' });
+  const dateBox = h('div', { class: 'date-box' });
   const statsEl = h('div', { class: 'stat-row' });
   const mainEl = h('div', { style: { flex: 1, minHeight: 0 } });
 
   root.append(
     h('div', { class: 'hist-toolbar' },
       tabsEl,
-      h('div', { class: 'date-box' },
-        btn(icon('chevronLeft', 18), 'btn-sm btn-icon', () => setDate(shiftDate(ui.date, -1)), { title: '前一天', 'aria-label': '前一天' }),
-        dateInput,
-        btn(icon('chevronRight', 18), 'btn-sm btn-icon', () => setDate(shiftDate(ui.date, 1)), { title: '後一天', 'aria-label': '後一天' }),
-        btn('今天', 'btn-sm', () => setDate(todayStr())),
-      ),
+      dateBox,
       voidLabel,
       searchBox,
     ),
@@ -63,10 +60,13 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     mainEl,
   );
 
-  function setDate(d) {
-    if (d > todayStr()) { toast('不能選擇未來的日期', 'warn'); return; }
-    ui.date = d;
-    dateInput.value = d;
+  function setRange(from, to) {
+    const err = rangeError(from, to);
+    if (err) { toast(err, 'warn'); return; }
+    ui.from = from;
+    ui.to = to;
+    ui.popover = null;
+    ui.draft = null;
     ui.selectedId = null;
     load();
   }
@@ -74,8 +74,8 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
   async function load() {
     try {
       const [txns, summary] = await Promise.all([
-        api.listTransactions(ui.date, true),
-        api.dailySummary(ui.date),
+        api.listTransactionsRange(ui.from, ui.to, true),
+        api.rangeSummary(ui.from, ui.to),
       ]);
       ui.txns = txns;
       ui.summary = summary;
@@ -96,20 +96,83 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
   function render() {
     tabsEl.replaceChildren(
       h('button', { class: ui.tab === 'list' ? 'on' : '', onclick: () => { ui.tab = 'list'; render(); } }, '交易明細'),
-      h('button', { class: ui.tab === 'report' ? 'on' : '', onclick: () => { ui.tab = 'report'; render(); } }, '日報表'),
+      h('button', { class: ui.tab === 'report' ? 'on' : '', onclick: () => { ui.tab = 'report'; render(); } }, '報表'),
     );
+    renderDateBox();
     searchBox.hidden = ui.tab !== 'list';
     voidLabel.hidden = ui.tab !== 'list';
-    if (ui.tab !== 'list') ui.popover = null;
+    if (ui.tab !== 'list' && ui.popover !== 'dates') ui.popover = null;
     const s = ui.summary;
     statsEl.replaceChildren(
-      stat(`${ui.date}（${weekday(ui.date)}）交易筆數`, money(s.txnCount)),
+      stat(ui.from === ui.to ? '交易筆數' : `交易筆數（${dayCount(ui.from, ui.to)} 天）`, money(s.txnCount)),
       stat('銷售件數', money(s.itemQty)),
       stat('折扣／招待', minus(s.discountTotal)),
       stat('已刪除筆數', money(s.voidedCount)),
       stat('銷售金額', dollars(s.total), true),
     );
     renderMain();
+  }
+
+  // ───── 日期區間 ─────
+  function closePopover() { ui.popover = null; ui.draft = null; renderDateBox(); renderMain(); }
+
+  function renderDateBox() {
+    const today = todayStr();
+    const prev = shiftRange(ui, -1, today);
+    const next = shiftRange(ui, 1, today);
+    const preset = presetLabel(ui.from, ui.to, today);
+    const open = ui.popover === 'dates';
+    const unit = ui.from === ui.to ? '天' : '段';
+    dateBox.classList.toggle('open', open);
+    dateBox.replaceChildren(...[
+      open ? h('div', { class: 'pop-backdrop', onclick: closePopover }) : null,
+      btn(icon('chevronLeft', 18), 'btn-sm btn-icon', () => prev && setRange(prev.from, prev.to),
+        { title: `前一${unit}`, 'aria-label': `前一${unit}`, disabled: !prev }),
+      h('div', { class: 'filter-wrap' },
+        h('button', {
+          class: `range-btn ${open ? 'open' : ''}`, id: 'range-btn',
+          onclick: () => {
+            ui.popover = open ? null : 'dates';
+            ui.draft = open ? null : { from: ui.from, to: ui.to, error: '' };
+            renderDateBox(); renderMain();
+          },
+        },
+          icon('calendar', 18),
+          preset ? h('b', {}, preset) : null,
+          h('span', {}, rangeText(ui.from, ui.to, today)),
+          icon('chevronDown', 16)),
+        open ? datePopover(today) : null),
+      btn(icon('chevronRight', 18), 'btn-sm btn-icon', () => next && setRange(next.from, next.to),
+        { title: `後一${unit}`, 'aria-label': `後一${unit}`, disabled: !next }),
+    ].filter(Boolean));
+  }
+
+  function datePopover(today) {
+    const d = ui.draft;
+    const input = (key) => {
+      const el = h('input', { class: 'input', type: 'date', value: d[key], max: today, 'data-range': key });
+      el.addEventListener('change', () => { d[key] = el.value; d.error = ''; renderDateBox(); });
+      return el;
+    };
+    const apply = () => {
+      const err = rangeError(d.from, d.to, today);
+      if (err) { d.error = err; renderDateBox(); return; }
+      setRange(d.from, d.to);
+    };
+    return h('div', { class: 'popover popover-dates' },
+      h('div', { class: 'chips' }, presets(today).map((p) => h('button', {
+        class: `chip chip-center ${p.from === ui.from && p.to === ui.to ? 'on' : ''}`,
+        onclick: () => setRange(p.from, p.to),
+      }, p.label))),
+      h('div', { class: 'range-custom' },
+        h('label', {}, h('span', {}, '開始日期'), input('from')),
+        h('span', { class: 'range-sep' }, '～'),
+        h('label', {}, h('span', {}, '結束日期'), input('to'))),
+      h('div', { class: 'pop-foot' },
+        d.error ? h('span', { class: 'error-text' }, d.error)
+          : h('span', {}, d.from && d.to && d.from <= d.to ? `共 ${dayCount(d.from, d.to)} 天（最多一年）` : ''),
+        h('div', { class: 'spacer' }),
+        btn('套用', 'btn-primary btn-sm', apply)));
   }
 
   function renderMain() {
@@ -120,7 +183,8 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       class: [t.id === ui.selectedId ? 'selected' : '', t.status === 'voided' ? 'voided' : ''].join(' '),
       onclick: () => selectTxn(t.id),
     },
-      h('td', {}, t.txnNo.slice(-4), h('span', { class: 'items-sum' }, timeOf(t.createdAt))),
+      h('td', {}, t.txnNo.slice(-4), h('span', { class: 'items-sum' },
+        ui.from === ui.to ? timeOf(t.createdAt) : `${t.businessDate.slice(5).replace('-', '/')} ${timeOf(t.createdAt)}`)),
       h('td', {}, itemsCell(t),
         h('span', { class: 'items-sum' }, `${label(CHANNELS, t.channel)}・${label(PAYMENTS, t.payment)}`)),
       h('td', { class: 'num' }, money(t.itemQty)),
@@ -134,7 +198,8 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       h('table', { class: 'list-table' },
         h('thead', {}, h('tr', {}, h('th', {}, '序號'), h('th', {}, '品項'), h('th', { class: 'num' }, '件數'), h('th', { class: 'num' }, '金額'), h('th', {}, '狀態'))),
         h('tbody', {}, rows)),
-      list.length ? null : h('div', { class: 'placeholder' }, ui.txns.length ? '沒有符合條件的交易' : '這一天沒有交易'),
+      list.length ? null : h('div', { class: 'placeholder' },
+        ui.txns.length ? '沒有符合條件的交易' : ui.from === ui.to ? '這一天沒有交易' : '這段期間沒有交易'),
     );
     // 被篩選掉的交易不顯示明細，避免看到的明細不在左側清單中
     const t = list.find((x) => x.id === ui.selectedId);
@@ -199,7 +264,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     renderMain();
   }
 
-  /** 當天各品項的售出數量（不含已刪除的交易） */
+  /** 查詢期間各品項的售出數量（不含已刪除的交易） */
   function soldQty() {
     const m = new Map();
     const add = (id, n) => m.set(id, (m.get(id) || 0) + n);
@@ -213,7 +278,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     return m;
   }
 
-  /** 品項選項：依分類分組；停用的商品只在當天有賣出或已選取時列出 */
+  /** 品項選項：依分類分組；停用的商品只在查詢期間有賣出或已選取時列出 */
   function productGroups(sold) {
     const { categories, products } = state.catalog;
     const known = new Set(products.map((p) => p.id));
@@ -251,7 +316,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     const wrap = (key, button, pop) => h('div', { class: 'filter-wrap' }, button, ui.popover === key ? pop() : null);
 
     return h('div', { class: 'filter-bar' },
-      ui.popover ? h('div', { class: 'pop-backdrop', onclick: () => { ui.popover = null; renderMain(); } }) : null,
+      ui.popover ? h('div', { class: 'pop-backdrop', onclick: closePopover }) : null,
       icon('filter', 18),
       wrap('products', fbtn('products', '品項', F.products, productName), () => productPopover(groups, sold)),
       wrap('payments', fbtn('payments', '付款方式', F.payments, (c) => label(PAYMENTS, c)),
@@ -269,7 +334,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     h('span', {}, set.size ? `已選 ${set.size} ${unit}` : '可複選；未選＝全部'),
     set.size ? h('button', { class: 'link', onclick: () => { set.clear(); renderMain(); } }, '清除') : null,
     h('div', { class: 'spacer' }),
-    btn('完成', 'btn-primary btn-sm', () => { ui.popover = null; renderMain(); }));
+    btn('完成', 'btn-primary btn-sm', closePopover));
 
   function productPopover(groups, sold) {
     if (!groups.length) return h('div', { class: 'popover' }, h('div', { class: 'pop-empty' }, '尚未建立商品'));
@@ -377,7 +442,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     title: '交易查詢', size: 'full', body: root,
     // 篩選選單展開時，Esc 先收起選單，不關閉整個交易查詢
     onKey: (e) => {
-      if (e.key === 'Escape' && ui.popover) { ui.popover = null; renderMain(); return true; }
+      if (e.key === 'Escape' && ui.popover) { closePopover(); return true; }
       return false;
     },
   });
@@ -425,19 +490,28 @@ function renderReport(s) {
       h('td', {}, label(list, b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
     )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))),
   );
+  const multiDay = s.endDate && s.endDate !== s.businessDate;
   return h('div', { class: 'report' },
     h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
       h('div', { class: 'report-card' }, h('h4', {}, '依銷售方式'), bucketTable(s.byChannel, CHANNELS)),
       h('div', { class: 'report-card' }, h('h4', {}, '依付款方式'), bucketTable(s.byPayment, PAYMENTS))),
-    h('div', { class: 'report-card' },
-      h('h4', {}, `盒裝使用（盒裝優惠共 ${dollars(s.boxDiscount)}）`),
-      h('table', { class: 'detail-lines' },
-        h('thead', {}, h('tr', {}, h('th', {}, '盒型'), h('th', { class: 'num' }, '盒數'), h('th', { class: 'num' }, '優惠金額'))),
-        h('tbody', {}, s.boxUsage.length ? s.boxUsage.map((b) => h('tr', {},
-          h('td', {}, boxKeyLabel(b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
-        )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))),
-      ),
-      h('div', { class: 'help', style: { marginTop: '8px' } }, '三入盒的盒費記在「包材 → 三入盒」品項中')),
+    h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+      h('div', { class: 'report-card' },
+        h('h4', {}, `盒裝使用（盒裝優惠共 ${dollars(s.boxDiscount)}）`),
+        h('table', { class: 'detail-lines' },
+          h('thead', {}, h('tr', {}, h('th', {}, '盒型'), h('th', { class: 'num' }, '盒數'), h('th', { class: 'num' }, '優惠金額'))),
+          h('tbody', {}, s.boxUsage.length ? s.boxUsage.map((b) => h('tr', {},
+            h('td', {}, boxKeyLabel(b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
+          )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))),
+        ),
+        h('div', { class: 'help', style: { marginTop: '8px' } }, '三入盒的盒費記在「包材 → 三入盒」品項中')),
+      // 多天的報表另列逐日筆數與金額（只列有交易的日期）
+      multiDay ? h('div', { class: 'report-card' }, h('h4', {}, '依日期'),
+        h('table', { class: 'detail-lines' },
+          h('thead', {}, h('tr', {}, h('th', {}, '日期'), h('th', { class: 'num' }, '筆數'), h('th', { class: 'num' }, '金額'))),
+          h('tbody', {}, s.byDate.length ? s.byDate.map((b) => h('tr', {},
+            h('td', {}, shortDate(b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
+          )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))))) : null),
     h('div', { class: 'report-card' },
       h('h4', {}, `商品銷售排行（招待共 ${s.compQty} 件）`),
       h('table', { class: 'detail-lines' },
