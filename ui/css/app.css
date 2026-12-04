@@ -153,6 +153,8 @@ button:disabled { cursor: not-allowed; }
   word-break: keep-all; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
+/* 簡稱只有兩三個字，放大一點方便一眼找到 */
+.prod-short .prod-name { font-size: 32px; letter-spacing: 1px; }
 .prod-tag {
   font-size: 13px; font-weight: 600; color: var(--text-2); white-space: nowrap;
   background: rgba(255, 255, 255, .75); padding: 2px 9px; border-radius: 99px;
@@ -700,6 +702,7 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
     height: max(96px, calc((100cqh - 112px) / 3)); padding: 12px; border-radius: 16px;
   }
   .prod-name { font-size: 20px; }
+  .prod-short .prod-name { font-size: 28px; }
   .order-head { padding: 12px 12px 6px; }
   .order-foot { padding: 8px 12px 12px; }
 }

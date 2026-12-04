@@ -60,6 +60,7 @@ pub(crate) fn insert_sample_catalog(store: &mut Store) -> Result<()> {
                 combo_category_ids: vec![],
                 is_plain: plain,
                 group: group.to_string(),
+                short_name: String::new(),
                 variants: variants
                     .into_iter()
                     .map(|(t, s, p)| Variant {
@@ -178,3 +179,26 @@ pub(crate) fn insert_sample_catalog(store: &mut Store) -> Result<()> {
     })?;
     Ok(())
 }
+
+/// 門市菜單的預設簡稱（商品按鍵可改用簡稱顯示）。
+pub const SHORT_NAMES: &[(&str, &str)] = &[
+    ("原味糖霜甜甜圈", "原味"),
+    ("巧克力糖霜甜甜圈", "巧O"),
+    ("抹茶甜甜圈", "抹O"),
+    ("草莓糖霜甜甜圈", "草O"),
+    ("繽紛巧克力甜甜圈", "繽巧"),
+    ("繽紛草莓甜甜圈", "繽草"),
+    ("杏仁白巧克力甜甜圈", "杏仁"),
+    ("花生糖霜甜甜圈", "花生"),
+    ("海鹽焦糖甜甜圈", "海鹽"),
+    ("榛果脆脆甜甜圈", "脆脆"),
+    ("可可餅乾甜甜圈", "可可"),
+    ("肉桂糖甜甜圈", "肉桂"),
+    ("微笑檸檬夾心貝", "檸檬"),
+    ("紐約起士夾心貝", "起士"),
+    ("糖霜草莓夾心貝", "草貝"),
+    ("香草糖霜蛋糕", "香草"),
+    ("醇黑巧克力糖霜蛋糕", "巧蛋"),
+    ("核桃巧克力蛋糕", "核桃"),
+    ("靜岡抹茶蛋糕", "抹蛋"),
+];

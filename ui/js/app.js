@@ -189,16 +189,21 @@ function renderCatalog() {
     if (!g) groups.push((g = { name, items: [] }));
     g.items.push(p);
   }
+  // 設定「商品按鍵以簡稱顯示」時用簡稱；滑鼠提示仍為全名
+  const useShort = !!state.settings?.shortNames;
+  const label = (p) => (useShort && p.shortName ? p.shortName : nameWithBreak(p.name));
   const button = (p) => {
-    const tag = p.variants?.length ? tempTag(p) : p.isPlain ? '原味' : '';
+    let tag = p.variants?.length ? tempTag(p) : p.isPlain ? '原味' : '';
+    if (useShort && tag === p.shortName) tag = ''; // 簡稱就是「原味」時不重複顯示
     const color = productColor(p);
     // 按鍵底色為商品（分類）顏色的淡色
     return h('button', {
-      class: 'prod',
+      class: `prod ${useShort && p.shortName ? 'prod-short' : ''}`,
+      title: p.name,
       style: { '--c': color, '--c-bg': tint(color, 0.07), '--c-deco': tint(color, 0.13), '--c-press': tint(color, 0.15) },
       onclick: () => onProduct(p),
     },
-      h('span', { class: 'prod-name' }, nameWithBreak(p.name)),
+      h('span', { class: 'prod-name' }, label(p)),
       tag ? h('span', { class: 'prod-tag' }, tag) : null,
     );
   };

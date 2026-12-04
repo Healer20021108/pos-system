@@ -100,6 +100,9 @@ ALTER TABLE transactions ADD COLUMN box_discount INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE transactions ADD COLUMN packing_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE transactions ADD COLUMN boxes_json TEXT NOT NULL DEFAULT '[]';
 "#,
+    r#"
+ALTER TABLE products ADD COLUMN short_name TEXT NOT NULL DEFAULT '';
+"#,
 ];
 
 pub struct Store {
@@ -126,6 +129,9 @@ impl Store {
             seed::insert_sample_catalog(&mut store)?;
         } else if previous < 2 && store.has_v01_sample_catalog()? {
             store.replace_v01_sample_catalog()?;
+        }
+        if previous < 3 {
+            store.fill_default_short_names()?;
         }
         Ok(store)
     }
@@ -163,6 +169,19 @@ impl Store {
         seed::insert_sample_catalog(self)
     }
 
+    /// 門市菜單的商品填入預設簡稱（只填名稱相符、且尚未設定簡稱的商品）。
+    fn fill_default_short_names(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (name, short) in seed::SHORT_NAMES {
+            tx.execute(
+                "UPDATE products SET short_name = ?2 WHERE name = ?1 AND short_name = ''",
+                params![name, short],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 回傳升級前的資料庫版本（0 表示全新的資料庫）。
     fn migrate(&mut self) -> Result<i64> {
         let version: i64 = self
@@ -196,6 +215,7 @@ impl Store {
                 "store_name" => s.store_name = v,
                 "pos_no" => s.pos_no = v,
                 "cashier" => s.cashier = v,
+                "short_names" => s.short_names = v == "1",
                 _ => {}
             }
         }
@@ -214,6 +234,7 @@ impl Store {
             ("store_name", store_name),
             ("pos_no", pos_no),
             ("cashier", cashier),
+            ("short_names", if s.short_names { "1" } else { "0" }),
         ] {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
@@ -324,7 +345,7 @@ impl Store {
 
         let mut stmt = self.conn.prepare(
             "SELECT id, category_id, name, price, color, sort_order, active, combo_size, combo_category_ids,
-                    is_plain, group_name, variants_json
+                    is_plain, group_name, variants_json, short_name
              FROM products ORDER BY sort_order, id",
         )?;
         let products = stmt
@@ -344,6 +365,7 @@ impl Store {
                     is_plain: r.get(9)?,
                     group: r.get(10)?,
                     variants: serde_json::from_str(&variants).unwrap_or_default(),
+                    short_name: r.get(12)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -421,6 +443,10 @@ impl Store {
         if group.chars().count() > 20 {
             return Err(PosError::invalid("小標題最多 20 個字"));
         }
+        let short_name = p.short_name.trim();
+        if short_name.chars().count() > 6 {
+            return Err(PosError::invalid("簡稱最多 6 個字"));
+        }
         let mut variants = Vec::new();
         for v in &p.variants {
             let (temp, size) = (v.temp.trim(), v.size.trim());
@@ -450,7 +476,7 @@ impl Store {
                 let n = self.conn.execute(
                     "UPDATE products SET category_id=?2, name=?3, price=?4, color=?5, sort_order=?6,
                      active=?7, combo_size=?8, combo_category_ids=?9, is_plain=?10, group_name=?11,
-                     variants_json=?12 WHERE id=?1",
+                     variants_json=?12, short_name=?13 WHERE id=?1",
                     params![
                         id,
                         p.category_id,
@@ -463,7 +489,8 @@ impl Store {
                         combo_ids,
                         p.is_plain,
                         group,
-                        variants_json
+                        variants_json,
+                        short_name
                     ],
                 )?;
                 if n == 0 {
@@ -474,8 +501,8 @@ impl Store {
             None => {
                 self.conn.execute(
                     "INSERT INTO products(category_id, name, price, color, sort_order, active, combo_size,
-                        combo_category_ids, is_plain, group_name, variants_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        combo_category_ids, is_plain, group_name, variants_json, short_name)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         p.category_id,
                         name,
@@ -487,7 +514,8 @@ impl Store {
                         combo_ids,
                         p.is_plain,
                         group,
-                        variants_json
+                        variants_json,
+                        short_name
                     ],
                 )?;
                 self.conn.last_insert_rowid()
@@ -1362,8 +1390,13 @@ mod tests {
             is_plain: false,
             group: String::new(),
             variants: vec![],
+            short_name: " 聖誕 ".into(),
         };
         let saved = s.save_product(&p).unwrap();
+        assert_eq!(saved.short_name, "聖誕");
+        p.short_name = "一二三四五六七".into();
+        assert!(s.save_product(&p).is_err(), "簡稱最多 6 個字");
+        p.short_name = "聖誕".into();
         p.id = Some(saved.id);
         p.price = -1;
         assert!(s.save_product(&p).is_err());
@@ -1376,10 +1409,74 @@ mod tests {
         assert!(s.save_product(&p).is_err());
 
         let mut st = s.settings().unwrap();
+        assert!(!st.short_names, "預設以全名顯示");
         st.cashier = "林小明".into();
-        assert_eq!(s.save_settings(&st).unwrap().cashier, "林小明");
+        st.short_names = true;
+        let saved = s.save_settings(&st).unwrap();
+        assert_eq!(saved.cashier, "林小明");
+        assert!(saved.short_names);
         st.pos_no = "".into();
         assert!(s.save_settings(&st).is_err());
+    }
+
+    #[test]
+    fn sample_catalog_has_short_names() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.catalog().unwrap();
+        let short = |name: &str| {
+            c.products
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.short_name.clone())
+                .unwrap()
+        };
+        assert_eq!(short("繽紛巧克力甜甜圈"), "繽巧");
+        assert_eq!(short("草莓糖霜甜甜圈"), "草O");
+        assert_eq!(short("靜岡抹茶蛋糕"), "抹蛋");
+        assert_eq!(short("拿鐵"), "", "飲品沒有簡稱");
+        let named = c
+            .products
+            .iter()
+            .filter(|p| !p.short_name.is_empty())
+            .count();
+        assert_eq!(named, seed::SHORT_NAMES.len());
+    }
+
+    #[test]
+    fn upgrade_fills_short_names_without_overwriting() {
+        // 模擬 v2 資料庫：門市菜單已存在（還沒有簡稱欄位），其中一項名稱被改過
+        let conn = Connection::open_in_memory().unwrap();
+        let mut s = Store { conn };
+        s.migrate().unwrap();
+        seed::insert_sample_catalog(&mut s).unwrap();
+        s.conn
+            .execute_batch(
+                "UPDATE products SET name = '自訂甜甜圈' WHERE name = '抹茶甜甜圈';
+                 ALTER TABLE products DROP COLUMN short_name;",
+            )
+            .unwrap();
+        s.conn.pragma_update(None, "user_version", 2).unwrap();
+        let mut s = Store::init(s.conn).unwrap();
+        let short = |s: &Store, name: &str| {
+            s.catalog()
+                .unwrap()
+                .products
+                .into_iter()
+                .find(|p| p.name == name)
+                .map(|p| p.short_name)
+                .unwrap()
+        };
+        assert_eq!(short(&s, "原味糖霜甜甜圈"), "原味");
+        assert_eq!(short(&s, "自訂甜甜圈"), "", "改過名稱的商品不填");
+        // 已設定的簡稱不會被覆蓋
+        s.conn
+            .execute(
+                "UPDATE products SET short_name = '自己取' WHERE name = '花生糖霜甜甜圈'",
+                [],
+            )
+            .unwrap();
+        s.fill_default_short_names().unwrap();
+        assert_eq!(short(&s, "花生糖霜甜甜圈"), "自己取");
     }
 
     #[test]

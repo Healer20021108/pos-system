@@ -7,6 +7,15 @@ import { plan, BoxError } from './boxes.js';
 const KEY = 'pos-demo-db-v2';
 const MAX_QTY = 999;
 
+/** 門市菜單的預設簡稱（與 Rust 端 seed::SHORT_NAMES 相同） */
+const SHORT_NAMES = {
+  原味糖霜甜甜圈: '原味', 巧克力糖霜甜甜圈: '巧O', 抹茶甜甜圈: '抹O', 草莓糖霜甜甜圈: '草O',
+  繽紛巧克力甜甜圈: '繽巧', 繽紛草莓甜甜圈: '繽草', 杏仁白巧克力甜甜圈: '杏仁', 花生糖霜甜甜圈: '花生',
+  海鹽焦糖甜甜圈: '海鹽', 榛果脆脆甜甜圈: '脆脆', 可可餅乾甜甜圈: '可可', 肉桂糖甜甜圈: '肉桂',
+  微笑檸檬夾心貝: '檸檬', 紐約起士夾心貝: '起士', 糖霜草莓夾心貝: '草貝',
+  香草糖霜蛋糕: '香草', 醇黑巧克力糖霜蛋糕: '巧蛋', 核桃巧克力蛋糕: '核桃', 靜岡抹茶蛋糕: '抹蛋',
+};
+
 /** 與 Rust 端 crates/pos-core/src/seed.rs 相同的門市菜單 */
 function seed() {
   const cats = [
@@ -44,10 +53,11 @@ function seed() {
     return {
       id: 100 + i, categoryId, name, price: variants.length ? Math.min(...variants.map((v) => v.price)) : price,
       color: null, sortOrder: i + 1, active: true, comboSize: 0, comboCategoryIds: [], isPlain, group, variants,
+      shortName: SHORT_NAMES[name] || '',
     };
   });
   return {
-    settings: { storeName: '我的門市', posNo: '01', cashier: '收銀員' },
+    settings: { storeName: '我的門市', posNo: '01', cashier: '收銀員', shortNames: false },
     categories: cats,
     products,
     boxRules: {
@@ -61,7 +71,13 @@ function seed() {
 
 let db = load();
 function load() {
-  try { return JSON.parse(localStorage.getItem(KEY)) || seed(); } catch { return seed(); }
+  let d;
+  try { d = JSON.parse(localStorage.getItem(KEY)); } catch { d = null; }
+  if (!d) return seed();
+  // 舊版試用資料沒有簡稱：名稱相符的商品補上預設簡稱（與 Rust 端升級相同）
+  for (const p of d.products) if (p.shortName == null) p.shortName = SHORT_NAMES[p.name] || '';
+  d.settings.shortNames = !!d.settings.shortNames;
+  return d;
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -148,7 +164,7 @@ const handlers = {
     dataDir: '（瀏覽器試用模式：資料存在此瀏覽器）',
   }),
   save_settings: ({ settings }) => {
-    const s = { storeName: settings.storeName.trim(), posNo: settings.posNo.trim(), cashier: settings.cashier.trim() };
+    const s = { storeName: settings.storeName.trim(), posNo: settings.posNo.trim(), cashier: settings.cashier.trim(), shortNames: !!settings.shortNames };
     if (!s.storeName || !s.posNo || !s.cashier) fail('門市名稱、機號、收銀員都必須填寫');
     db.settings = s;
     return s;
@@ -182,9 +198,11 @@ const handlers = {
     const variants = (input.variants || []).map((v) => ({ temp: v.temp.trim(), size: v.size.trim(), price: v.price }));
     if (variants.some((v) => !(v.price >= 0))) fail('規格售價不正確');
     if (new Set(variants.map((v) => `${v.temp}|${v.size}`)).size !== variants.length) fail('規格重複');
+    const shortName = (input.shortName || '').trim();
+    if ([...shortName].length > 6) fail('簡稱最多 6 個字');
     const p = {
       ...input, name, comboCategoryIds: input.comboSize > 0 ? input.comboCategoryIds : [],
-      isPlain: !!input.isPlain, group: (input.group || '').trim(), variants,
+      isPlain: !!input.isPlain, group: (input.group || '').trim(), variants, shortName,
       price: variants.length ? Math.min(...variants.map((v) => v.price)) : input.price,
     };
     if (input.id) {

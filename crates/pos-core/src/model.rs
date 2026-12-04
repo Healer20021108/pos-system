@@ -11,6 +11,9 @@ pub struct Settings {
     pub store_name: String,
     pub pos_no: String,
     pub cashier: String,
+    /// 商品按鍵以簡稱顯示（只影響點單區按鍵；訂單、交易紀錄與報表仍用全名）。
+    #[serde(default)]
+    pub short_names: bool,
 }
 
 impl Default for Settings {
@@ -19,6 +22,7 @@ impl Default for Settings {
             store_name: "我的門市".into(),
             pos_no: "01".into(),
             cashier: "收銀員".into(),
+            short_names: false,
         }
     }
 }
@@ -77,6 +81,9 @@ pub struct Product {
     /// 規格（冰熱、大小杯）。有規格時點選商品會先選規格，售價以規格為準。
     #[serde(default)]
     pub variants: Vec<Variant>,
+    /// 簡稱，例如「繽巧」；空白時按鍵顯示全名。
+    #[serde(default)]
+    pub short_name: String,
 }
 
 /// 商品規格，例如「冰 L $90」。溫度或尺寸可留空。
@@ -109,6 +116,8 @@ pub struct ProductInput {
     pub group: String,
     #[serde(default)]
     pub variants: Vec<Variant>,
+    #[serde(default)]
+    pub short_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

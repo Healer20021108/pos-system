@@ -54,6 +54,7 @@ export function openSettings({ reload }) {
         onclick: () => choose({ ...p }),
       },
         h('td', {}, h('span', { class: 'dot', style: { background: p.color || catColor(p.categoryId) } }), p.name,
+          p.shortName ? h('span', { class: 'badge' }, `簡稱 ${p.shortName}`) : null,
           p.isPlain ? h('span', { class: 'badge badge-combo' }, '原味') : null,
           p.variants?.length ? h('span', { class: 'badge badge-warn' }, `${p.variants.length} 種規格`) : null,
           p.comboSize ? h('span', { class: 'badge badge-combo' }, `組合 ${p.comboSize} 件`) : null),
@@ -64,7 +65,7 @@ export function openSettings({ reload }) {
     const addBtn = btn('＋ 新增商品', 'btn-blue btn-sm', () => choose({
       id: null, name: '', price: 0, categoryId: ui.filterCat ?? cats()[0]?.id, color: null,
       sortOrder: (prods().at(-1)?.sortOrder ?? 0) + 1, active: true, comboSize: 0, comboCategoryIds: [],
-      isPlain: false, group: '', variants: [],
+      isPlain: false, group: '', variants: [], shortName: '',
     }));
     return h('div', { class: 'settings' },
       h('div', { class: 'settings-list' }, h('div', { class: 'list-head' }, filter, addBtn), table),
@@ -79,6 +80,7 @@ export function openSettings({ reload }) {
     const price = h('input', { class: 'input', value: String(p.price), inputmode: 'numeric', maxlength: 7, oninput: markDirty });
     const sort = h('input', { class: 'input', value: String(p.sortOrder), inputmode: 'numeric', maxlength: 5, oninput: markDirty });
     const group = h('input', { class: 'input', value: p.group || '', maxlength: 20, placeholder: '選填，例如：咖啡、茶類', oninput: markDirty });
+    const shortName = h('input', { class: 'input', value: p.shortName || '', maxlength: 6, placeholder: '選填，例如：繽巧', oninput: markDirty });
     const active = h('input', { type: 'checkbox', checked: p.active, onchange: markDirty });
     const isPlain = h('input', { type: 'checkbox', checked: !!p.isPlain, onchange: markDirty });
     const catSeg = h('div', { class: 'seg' });
@@ -92,7 +94,7 @@ export function openSettings({ reload }) {
       ...COLORS.map((c) => h('button', { class: `swatch ${p.color === c ? 'on' : ''}`, style: { background: c }, onclick: () => { p.color = c; markDirty(); renderColors(); }, 'aria-label': c })));
     const renderVariants = () => {
       price.disabled = p.variants.length > 0;
-      variantBox.replaceChildren(
+      variantBox.replaceChildren(...[
         p.variants.length ? h('table', { class: 'variant-table' },
           h('thead', {}, h('tr', {}, h('th', {}, '溫度'), h('th', {}, '大小'), h('th', {}, '售價'), h('th', {}, ''))),
           h('tbody', {}, p.variants.map((v, i) => h('tr', {},
@@ -112,7 +114,7 @@ export function openSettings({ reload }) {
         }),
         h('div', { class: 'help', style: { marginTop: '6px' } },
           '有規格的商品（例如飲品）點選後會請收銀員選溫度與大小；只會顯示有設定的組合。有規格的商品不列入盒裝。'),
-      );
+      ].filter(Boolean)); // replaceChildren 會把 null 變成文字
     };
     renderCats(); renderColors(); renderVariants();
 
@@ -130,7 +132,7 @@ export function openSettings({ reload }) {
         const saved = await api.saveProduct({
           id: p.id, categoryId: p.categoryId, name: name.value.trim(), price: variants.length ? 0 : priceN, color: p.color,
           sortOrder: sortN, active: active.checked, comboSize: p.comboSize || 0, comboCategoryIds: p.comboCategoryIds || [],
-          isPlain: isPlain.checked, group: group.value.trim(), variants,
+          isPlain: isPlain.checked, group: group.value.trim(), variants, shortName: shortName.value.trim(),
         });
         ui.dirty = false;
         await reload();
@@ -144,6 +146,7 @@ export function openSettings({ reload }) {
       h('h3', { style: { marginTop: 0 } }, p.id ? `修改商品：${p.name}` : '新增商品'),
       h('div', { class: 'row' },
         h('div', { class: 'field', style: { flex: 2 } }, h('label', {}, '品名'), name),
+        h('div', { class: 'field' }, h('label', {}, '簡稱（按鍵用）'), shortName),
         h('div', { class: 'field' }, h('label', {}, '售價（元）'), price)),
       h('div', { class: 'field' }, h('div', { class: 'field-label' }, '分類'), catSeg),
       h('div', { class: 'row' },
@@ -233,9 +236,10 @@ export function openSettings({ reload }) {
     const store = h('input', { class: 'input', value: s.storeName, maxlength: 40, oninput: markDirty });
     const pos = h('input', { class: 'input', value: s.posNo, maxlength: 10, oninput: markDirty });
     const cashier = h('input', { class: 'input', value: s.cashier, maxlength: 20, oninput: markDirty });
+    const shortNames = h('input', { type: 'checkbox', checked: !!s.shortNames, onchange: markDirty });
     async function save() {
       try {
-        await api.saveSettings({ storeName: store.value, posNo: pos.value, cashier: cashier.value });
+        await api.saveSettings({ storeName: store.value, posNo: pos.value, cashier: cashier.value, shortNames: shortNames.checked });
         ui.dirty = false;
         await reload();
         toast('系統設定已儲存', 'ok');
@@ -249,6 +253,9 @@ export function openSettings({ reload }) {
         h('div', { class: 'field' }, h('label', {}, '機號'), pos),
         h('div', { class: 'field' }, h('label', {}, '目前收銀員'), cashier)),
       h('div', { class: 'help', style: { marginBottom: '10px' } }, '收銀員會記錄在每筆交易與異動紀錄中，換班時請修改。'),
+      h('div', { class: 'field' }, h('div', { class: 'field-label' }, '點單畫面'),
+        h('label', { class: 'switch' }, shortNames, '商品按鍵以簡稱顯示'),
+        h('div', { class: 'help' }, '簡稱在「商品」分頁設定；沒有簡稱的商品仍顯示全名。訂單、交易紀錄與報表一律顯示全名。')),
       err,
       h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btn('儲存', 'btn-primary', save)),
       h('hr', { style: { border: 0, borderTop: '1px solid var(--line)', margin: '18px 0' } }),
