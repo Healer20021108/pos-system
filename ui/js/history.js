@@ -43,6 +43,10 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
   const voidToggle = h('input', { type: 'checkbox', checked: ui.includeVoided });
   voidToggle.addEventListener('change', () => { ui.includeVoided = voidToggle.checked; renderMain(); });
   const voidLabel = h('label', { class: 'toggle', id: 'void-toggle' }, voidToggle, '顯示已刪除');
+  const exportBtn = h('button', {
+    class: 'btn btn-sm export-btn', id: 'export-btn', onclick: exportExcel,
+    title: '匯出目前日期區間的報表、交易明細與品項明細',
+  }, icon('download', 18), '匯出 Excel');
 
   const tabsEl = h('div', { class: 'tabs' });
   const dateBox = h('div', { class: 'date-box' });
@@ -55,6 +59,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       dateBox,
       voidLabel,
       searchBox,
+      exportBtn,
     ),
     statsEl,
     mainEl,
@@ -87,6 +92,21 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     }
   }
 
+  // 匯出 Excel：桌面版會先跳出存檔視窗，取消時不顯示訊息
+  async function exportExcel() {
+    if (exportBtn.disabled) return;
+    exportBtn.disabled = true;
+    try {
+      const names = (list) => Object.fromEntries(list.map((x) => [x.code, x.label]));
+      const path = await api.exportReport(ui.from, ui.to, { channels: names(CHANNELS), payments: names(PAYMENTS) });
+      if (path) toast(`已匯出：${path}`, 'ok', { ms: 6000 });
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      exportBtn.disabled = false;
+    }
+  }
+
   async function selectTxn(id) {
     ui.selectedId = id;
     try { ui.audit = await api.auditLog(id); } catch { ui.audit = []; }
@@ -101,6 +121,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     renderDateBox();
     searchBox.hidden = ui.tab !== 'list';
     voidLabel.hidden = ui.tab !== 'list';
+    exportBtn.hidden = ui.tab !== 'report';
     if (ui.tab !== 'list' && ui.popover !== 'dates') ui.popover = null;
     const s = ui.summary;
     statsEl.replaceChildren(

@@ -29,4 +29,6 @@ export const api = {
   auditLog: (id) => call('audit_log', { id }),
   dailySummary: (date) => call('daily_summary', { date }),
   rangeSummary: (from, to) => call('summary_range', { from, to }),
+  /** 匯出期間報表成 Excel；回傳存檔路徑，使用者取消時為 null */
+  exportReport: (from, to, labels) => call('export_report', { from, to, labels }),
 };

@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Local;
+use pos_core::export::{self, ExportLabels};
 use pos_core::{
     AuditEntry, BoxRules, Catalog, Category, CategoryInput, DailySummary, OrderDraft, Product,
     ProductInput, Settings, Store, Transaction,
 };
 use serde::Serialize;
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 /// 保留的每日備份份數。
 const KEEP_BACKUPS: usize = 30;
@@ -141,6 +143,54 @@ fn summary_range(state: State<'_, AppState>, from: String, to: String) -> CmdRes
     with_store(&state, |s| s.summary_between(&from, &to))
 }
 
+/// 把期間報表匯出成 Excel：先產生檔案內容，再讓使用者選擇存檔位置。
+/// 回傳存檔路徑；使用者取消時回傳 `None`。
+///
+/// 存檔對話框會等待使用者操作，因此用 async 指令（不在主執行緒上執行）。
+#[tauri::command]
+async fn export_report(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+    labels: ExportLabels,
+) -> CmdResult<Option<String>> {
+    let (bytes, name) = with_store(&state, |s| {
+        let bytes = export::export_report(s, &from, &to, &labels, now())?;
+        Ok((
+            bytes,
+            export::file_name(&s.settings()?.store_name, &from, &to),
+        ))
+    })?;
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("匯出 Excel")
+        .add_filter("Excel 活頁簿", &["xlsx"])
+        .set_file_name(&name);
+    // 預設存到「下載」資料夾；找不到時改用家目錄
+    if let Ok(dir) = app.path().download_dir().or_else(|_| app.path().home_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(picked) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let mut path = picked
+        .into_path()
+        .map_err(|_| "無法使用這個存檔位置，請改選其他資料夾".to_string())?;
+    if !path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("xlsx"))
+    {
+        path.as_mut_os_string().push(".xlsx");
+    }
+    std::fs::write(&path, bytes)
+        .map_err(|e| format!("無法儲存檔案：{e}。如果檔案正在 Excel 中開啟，請先關閉後再匯出"))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 /// 每天第一次開啟時備份資料庫，並只保留最近 `KEEP_BACKUPS` 份。
 fn daily_backup(store: &Store, data_dir: &Path) -> std::io::Result<()> {
     let dir = data_dir.join("backups");
@@ -167,6 +217,7 @@ fn daily_backup(store: &Store, data_dir: &Path) -> std::io::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -195,6 +246,7 @@ pub fn run() {
             audit_log,
             daily_summary,
             summary_range,
+            export_report,
         ])
         .run(tauri::generate_context!())
         .expect("無法啟動 POS 程式");

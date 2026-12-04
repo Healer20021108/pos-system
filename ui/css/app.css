@@ -498,6 +498,10 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
 .search-box .icon { position: absolute; left: 13px; color: var(--faint); pointer-events: none; }
 .search-box .input { width: 100%; height: 44px; padding-left: 40px; }
 .search-box[hidden] { display: none; }
+.export-btn { height: 44px; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.export-btn > .icon { color: var(--muted); }
+.export-btn[hidden] { display: none; }
+.export-btn:disabled { cursor: progress; }
 
 /* 篩選列與下拉選單 */
 .filter-bar { position: relative; z-index: 22; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--faint); }
@@ -645,6 +649,7 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
   box-shadow: var(--shadow-lg); pointer-events: auto; animation: pop .15s ease-out;
 }
 .toast::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
+.toast > span { overflow-wrap: anywhere; }
 .toast.ok::before { background: #4ade80; }
 .toast.warn::before { background: #fbbf24; }
 .toast.error { background: var(--danger); }

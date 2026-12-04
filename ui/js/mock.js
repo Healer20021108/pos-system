@@ -250,6 +250,10 @@ const handlers = {
     return t;
   },
   audit_log: ({ id }) => db.audit.filter((a) => a.txnId === id),
+  export_report: ({ from, to }) => {
+    checkRange(from, to);
+    throw '瀏覽器試用模式無法匯出 Excel，請使用桌面版';
+  },
   daily_summary: ({ date }) => handlers.summary_range({ from: date, to: date }),
   summary_range: ({ from, to }) => {
     checkRange(from, to);
