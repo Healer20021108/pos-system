@@ -282,10 +282,9 @@ button:disabled { cursor: not-allowed; }
 .num-hint { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .num-display.active .num-hint { color: var(--accent-ink); }
 .num-value { font-size: 22px; font-weight: 700; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
-.fn-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }
-/* 功能鍵與數字鍵只用文字、高度壓低，讓上方清單多顯示幾筆 */
+/* 數字鍵 4×4：左三欄數字（0、C、倒退在最下排），右欄為功能鍵；只用文字，列高平均分配 */
 .fn-key {
-  height: clamp(32px, 4.4vh, 40px); min-width: 0; padding: 0 4px; border-radius: 10px;
+  min-width: 0; padding: 0 4px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   font-size: 15px; font-weight: 600; color: var(--text-2); white-space: nowrap;
@@ -294,7 +293,7 @@ button:disabled { cursor: not-allowed; }
 .fn-key:disabled { opacity: .4; }
 .fn-key.on { background: var(--ok-soft); border-color: #bbf7d0; color: var(--ok); }
 .fn-key.danger { color: var(--danger); }
-.num-keys { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: clamp(30px, 4.2vh, 40px); gap: 5px; }
+.num-keys { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: clamp(38px, 5.6vh, 54px); gap: 6px; }
 .nk {
   border: 0; border-radius: 10px; background: var(--surface-2);
   display: grid; place-items: center; font-size: 18px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums;
@@ -303,8 +302,6 @@ button:disabled { cursor: not-allowed; }
 .nk-fn { background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font-size: 17px; }
 .nk-fn:active { background: var(--surface-2); }
 .nk-text { font-size: 15px; font-weight: 600; }
-.nk-zero { grid-column: span 2; }
-.nk-tall { grid-row: span 2; }
 
 .order-actions { display: flex; gap: 8px; margin-top: 2px; }
 .btn-quiet {
