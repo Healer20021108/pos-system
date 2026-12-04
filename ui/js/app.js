@@ -64,35 +64,37 @@ function boxPriceText(b) {
   return `${dollars(b.price - extra)}${extra > 0 ? ` ＋差價 ${dollars(extra)}` : ''}`;
 }
 
-/** 訂單明細一列：品名（標籤）、數量 × 單價、金額，全部排在同一行 */
+/** 訂單明細一列：品名（標籤）｜數量｜單價｜金額 */
 function lineEl(l, i) {
   const selected = l.uid === state.selected;
   const tags = [];
   if (l.isComp) tags.push(h('span', { class: 'tag tag-comp' }, '招待'));
   else if (l.discount) tags.push(h('span', { class: 'tag tag-disc' }, discountLabel(state.lines[i].discount)));
   if (l.comboSize) tags.push(h('span', { class: 'tag' }, `${l.comboSize} 件組合`));
-  return h('div', {
+  return h('tr', {
     class: ['line', selected ? 'selected' : '', l.uid === state.flash ? 'flash' : ''].join(' '),
     title: l.comboSize ? `${l.name}：${componentsText(l.components)}` : l.name,
     onclick: () => { if (!selected) { select(l.uid); emit(); } },
   },
-    h('div', { class: 'line-row' },
-      h('span', { class: 'line-name' }, l.name),
-      tags,
-      h('span', { class: 'line-qty' }, `${l.qty} × ${dollars(l.unitPrice)}`),
-      h('span', { class: 'line-amt' }, dollars(l.lineTotal)),
-    ),
+    h('td', {}, h('div', { class: 'cell-name' }, h('span', { class: 'line-name' }, l.name), tags)),
+    h('td', { class: 'num' }, money(l.qty)),
+    h('td', { class: 'num' }, dollars(l.unitPrice)),
+    h('td', { class: 'num line-amt' }, dollars(l.lineTotal)),
   );
 }
 
-/** 盒裝優惠：相同盒型合併成一列（點一下開啟裝盒設定；內容放在滑鼠提示） */
-function boxSection(c) {
+/** 盒裝優惠：接在品項下方，相同盒型合併成一列（點一下開啟裝盒設定；內容放在滑鼠提示） */
+function boxRows(c) {
   const rows = [];
+  const row = (attrs, iconName, name, qty = '', amt = '', amtClass = '') => h('tr', { class: 'box-line', onclick: onPacking, ...attrs },
+    h('td', {}, h('div', { class: 'cell-name' }, icon(iconName, 16), h('span', { class: 'line-name' }, name))),
+    h('td', { class: 'num' }, qty),
+    h('td', { class: 'num' }),
+    h('td', { class: `num line-amt ${amtClass}` }, amt));
   if (c.boxError) {
-    rows.push(h('div', { class: 'box-line box-error', onclick: onPacking, title: c.boxError },
-      icon('alert', 18),
-      h('span', { class: 'line-name' }, '裝盒設定需要調整'),
-      h('span', { class: 'box-note' }, c.boxError)));
+    rows.push(h('tr', { class: 'box-line box-error', onclick: onPacking, title: c.boxError },
+      h('td', { colspan: '4' }, h('div', { class: 'cell-name' }, icon('alert', 16),
+        h('span', { class: 'line-name' }, `裝盒設定需要調整：${c.boxError}`)))));
   }
   const groups = new Map();
   for (const b of c.boxes.filter((x) => x.kind !== 'three')) {
@@ -104,27 +106,22 @@ function boxSection(c) {
     groups.set(key, g);
   }
   for (const g of groups.values()) {
-    rows.push(h('div', { class: 'box-line', onclick: onPacking, title: `${g.tips.join('\n')}\n（點一下調整裝盒方式）` },
-      icon('box', 18),
-      h('span', { class: 'line-name' }, boxLabel(g.box)),
-      h('span', { class: 'line-qty' }, `× ${g.count}`),
-      h('span', { class: 'line-amt save' }, g.discount ? `−${dollars(g.discount)}` : '')));
+    rows.push(row({ title: `${g.tips.join('\n')}\n（點一下調整裝盒方式）` }, 'box', boxLabel(g.box),
+      String(g.count), g.discount ? `−${dollars(g.discount)}` : '', 'save'));
   }
   const three = c.boxes.filter((x) => x.kind === 'three');
   if (three.length) {
-    rows.push(h('div', { class: 'box-line', onclick: onPacking, title: '三入盒的甜甜圈以原價計，盒費見「三入盒」品項（點一下調整裝盒方式）' },
-      icon('box', 18),
-      h('span', { class: 'line-name' }, '三入盒（原價）'),
-      h('span', { class: 'line-qty' }, `× ${three.length}`),
-      h('span', { class: 'line-amt' })));
+    rows.push(row({ title: '三入盒的甜甜圈以原價計，盒費見「三入盒」品項（點一下調整裝盒方式）' }, 'box', '三入盒（原價）',
+      String(three.length)));
   }
-  return rows.length ? h('div', { class: 'box-group' }, rows) : null;
+  return rows;
 }
 
 function renderCart() {
   const c = currentCart();
   const body = $('cart-body');
-  body.replaceChildren(...c.lines.map(lineEl), ...[boxSection(c)].filter(Boolean));
+  body.replaceChildren(...c.lines.map(lineEl), ...boxRows(c));
+  $('cart-table').hidden = !body.childElementCount;
   const flashed = state.flash;
   state.flash = null;
   $('cart-empty').hidden = state.lines.length > 0;
@@ -169,13 +166,6 @@ function renderCart() {
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
   if (flashed && flashed === state.lines.at(-1)?.uid) $('cart-wrap').scrollTop = $('cart-wrap').scrollHeight;
   else body.querySelector('.line.selected')?.scrollIntoView({ block: 'nearest' });
-  markScrolled();
-}
-
-/** 清單往下捲時，上緣淡出，避免被切一半的品項看起來像畫面錯誤 */
-function markScrolled() {
-  const wrap = $('cart-wrap');
-  wrap.classList.toggle('scrolled', wrap.scrollTop > 2);
 }
 
 function renderCatalog() {
@@ -439,7 +429,6 @@ function applyBootstrap(b) {
 // ───────────────────────── 事件 ─────────────────────────
 
 function wire() {
-  $('cart-wrap').addEventListener('scroll', markScrolled, { passive: true });
   $('num-keys').addEventListener('click', (e) => {
     const k = e.target.closest('[data-k]')?.dataset.k;
     if (k) onNumKey(k);

@@ -45,7 +45,11 @@
         </div>
 
         <div class="order-lines" id="cart-wrap">
-          <div class="lines" id="cart-body"></div>
+          <table class="cart-table" id="cart-table" hidden>
+            <colgroup><col><col class="col-qty"><col class="col-unit"><col class="col-amt"></colgroup>
+            <thead><tr><th>品名</th><th class="num">數量</th><th class="num">單價</th><th class="num">金額</th></tr></thead>
+            <tbody id="cart-body"></tbody>
+          </table>
           <div class="cart-empty" id="cart-empty">
             <span class="cart-empty-icon"><i data-icon="bag" data-size="28"></i></span>
             <div class="cart-empty-title">點選商品開始點單</div>

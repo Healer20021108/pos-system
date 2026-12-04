@@ -196,50 +196,56 @@ button:disabled { cursor: not-allowed; }
 }
 .segmented button.on { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: var(--shadow); }
 
-.order-lines { flex: 1; min-height: 0; overflow-y: auto; position: relative; padding: 2px 10px 8px; }
-.order-lines.scrolled {
-  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px);
-  mask-image: linear-gradient(to bottom, transparent, #000 20px);
+/* 訂單明細：有格線的表格（品名｜數量｜單價｜金額），字一律 14px，只有金額用粗體 */
+.order-lines {
+  flex: 1; min-height: 0; overflow-y: auto; position: relative; padding: 0 16px 8px;
+  scroll-padding-top: 40px; /* 捲到選取列時不要被固定的表頭蓋住 */
 }
-.line { padding: 8px 12px; border-radius: var(--radius); cursor: pointer; }
-.line + .line { margin-top: 2px; }
-.line:active:not(.selected) { background: var(--surface-2); }
-.line.selected { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
-.line.flash { animation: flash .7s ease-out; }
+.cart-table {
+  width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0;
+  font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums;
+}
+.col-qty { width: 52px; }
+.col-unit { width: 64px; }
+.col-amt { width: 80px; }
+.cart-table th, .cart-table td {
+  padding: 8px 10px; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.cart-table th:first-child, .cart-table td:first-child { border-left: 1px solid var(--border); }
+.cart-table .num { text-align: right; }
+.cart-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--surface-2); color: var(--muted); border-top: 1px solid var(--border);
+}
+.cart-table thead th:first-child { border-top-left-radius: var(--radius-sm); }
+.cart-table thead th:last-child { border-top-right-radius: var(--radius-sm); }
+.cart-table tbody tr:last-child td:first-child { border-bottom-left-radius: var(--radius-sm); }
+.cart-table tbody tr:last-child td:last-child { border-bottom-right-radius: var(--radius-sm); }
+
+.line, .box-line { cursor: pointer; }
+.line:active:not(.selected) td { background: var(--surface-2); }
+.line.selected td { background: var(--accent-soft); }
+.line.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.line.flash td { animation: flash .7s ease-out; }
 @keyframes flash { from { background: var(--accent-soft); } }
-/* 一個品項一行：品名（太長時以…省略）、標籤、數量 × 單價、金額 */
-.line-row, .box-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.line-name {
-  flex: 0 1 auto; min-width: 0; font-size: 18px; font-weight: 600; line-height: 1.35;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.line-row > .tag { flex-shrink: 0; }
-.line-qty {
-  margin-left: auto; padding-left: 4px; flex-shrink: 0;
-  font-size: 14px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.line-amt {
-  flex-shrink: 0; min-width: 52px; text-align: right;
-  font-size: 18px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.line-amt.save { color: var(--ok); }
-.tag {
-  display: inline-block; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 99px;
-  background: var(--surface-3); color: var(--text-2); white-space: nowrap;
-}
+/* 品名太長時以…省略，標籤排在品名後面 */
+.cell-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.line-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cart-table .line-amt { font-weight: 700; color: var(--text); }
+.cart-table .line-amt.save { color: var(--ok); }
+/* 折扣／招待／組合標籤：跟其他字一樣 14px、不加粗 */
+.tag { flex-shrink: 0; padding: 0 6px; border-radius: 6px; background: var(--surface-3); color: var(--text-2); }
 .tag-disc { background: var(--danger-soft); color: var(--danger); }
 .tag-comp { background: var(--ok-soft); color: var(--ok); }
 
 .spacer { flex: 1; }
 
-.box-group { margin: 6px 2px 4px; padding: 0 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius); }
-.box-line { padding: 9px 2px; cursor: pointer; }
-.box-line + .box-line { border-top: 1px solid var(--surface-2); }
-.box-line > .icon { color: var(--muted); }
-.box-line .line-name { font-size: 16px; }
-.box-line .line-amt { font-size: 16px; }
-.box-note { min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.box-error, .box-error > .icon { color: var(--danger); }
+/* 盒裝優惠列：接在品項下方，底色略灰以示區別 */
+.box-line td { background: #fafaf9; color: var(--text-2); }
+.box-line .icon { flex-shrink: 0; color: var(--muted); }
+.box-line:active td { background: var(--surface-2); }
+.box-error td, .box-error .icon { color: var(--danger); background: var(--danger-soft); }
 
 .cart-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
