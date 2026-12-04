@@ -1,4 +1,4 @@
-// 交易查詢：依日期瀏覽、搜尋、查看明細、修改、刪除／還原、異動紀錄，以及日報表。
+// 交易查詢：依日期瀏覽、搜尋與篩選（品項／付款方式／銷售方式）、查看明細、修改、刪除／還原、異動紀錄，以及日報表。
 
 import { h, money, minus, dollars, todayStr, shiftDate, weekday, componentsText } from './util.js';
 import { openModal, btn, reasonDialog, confirmDialog, toast } from './ui.js';
@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { CHANNELS, PAYMENTS, VOID_REASONS, label } from './config.js';
 import { boxLabel, boxKeyLabel } from './boxes.js';
 import { icon } from './icons.js';
+import { state } from './store.js';
 
 const ACTION_TEXT = { create: '建立', update: '修改', void: '刪除', restore: '還原' };
 
@@ -26,15 +27,21 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     summary: null,
     selectedId: null,
     audit: [],
+    popover: null, // 目前展開的篩選：'products' | 'payments' | 'channels'
+    popCat: null, // 品項篩選目前顯示的分類
   };
+  // 篩選條件（多選）：同一類為「任一符合」，不同類之間為「同時符合」；換日期時保留
+  const F = { products: new Set(), payments: new Set(), channels: new Set() };
 
   const root = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } });
   const dateInput = h('input', { class: 'input', type: 'date', value: ui.date, max: todayStr() });
   dateInput.addEventListener('change', () => { if (dateInput.value) setDate(dateInput.value); });
-  const searchInput = h('input', { class: 'input', placeholder: '搜尋序號／品名／單號', style: { width: '220px' } });
+  const searchInput = h('input', { class: 'input', type: 'search', placeholder: '搜尋序號／品名／單號／備註' });
   searchInput.addEventListener('input', () => { ui.search = searchInput.value.trim(); renderMain(); });
+  const searchBox = h('label', { class: 'search-box' }, icon('search', 18), searchInput);
   const voidToggle = h('input', { type: 'checkbox', checked: ui.includeVoided });
   voidToggle.addEventListener('change', () => { ui.includeVoided = voidToggle.checked; renderMain(); });
+  const voidLabel = h('label', { class: 'toggle', id: 'void-toggle' }, voidToggle, '顯示已刪除');
 
   const tabsEl = h('div', { class: 'tabs' });
   const statsEl = h('div', { class: 'stat-row' });
@@ -49,8 +56,8 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
         btn(icon('chevronRight', 18), 'btn-sm btn-icon', () => setDate(shiftDate(ui.date, 1)), { title: '後一天', 'aria-label': '後一天' }),
         btn('今天', 'btn-sm', () => setDate(todayStr())),
       ),
-      h('label', { class: 'toggle', id: 'void-toggle' }, voidToggle, '顯示已刪除'),
-      searchInput,
+      voidLabel,
+      searchBox,
     ),
     statsEl,
     mainEl,
@@ -91,8 +98,9 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       h('button', { class: ui.tab === 'list' ? 'on' : '', onclick: () => { ui.tab = 'list'; render(); } }, '交易明細'),
       h('button', { class: ui.tab === 'report' ? 'on' : '', onclick: () => { ui.tab = 'report'; render(); } }, '日報表'),
     );
-    root.querySelector('#void-toggle').hidden = ui.tab !== 'list';
-    searchInput.hidden = ui.tab !== 'list';
+    searchBox.hidden = ui.tab !== 'list';
+    voidLabel.hidden = ui.tab !== 'list';
+    if (ui.tab !== 'list') ui.popover = null;
     const s = ui.summary;
     statsEl.replaceChildren(
       stat(`${ui.date}（${weekday(ui.date)}）交易筆數`, money(s.txnCount)),
@@ -106,28 +114,21 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
 
   function renderMain() {
     if (ui.tab === 'report') { mainEl.replaceChildren(renderReport(ui.summary)); return; }
-    const q = ui.search.toLowerCase();
-    const list = ui.txns.filter((t) =>
-      (ui.includeVoided || t.status === 'completed') &&
-      (!q || t.txnNo.toLowerCase().includes(q) || t.refNo.toLowerCase().includes(q) ||
-        t.lines.some((l) => l.name.toLowerCase().includes(q))));
+    const list = ui.txns.filter(matches);
 
-    const rows = list.map((t) => {
-      const items = itemsText(t);
-      return h('tr', {
+    const rows = list.map((t) => h('tr', {
       class: [t.id === ui.selectedId ? 'selected' : '', t.status === 'voided' ? 'voided' : ''].join(' '),
       onclick: () => selectTxn(t.id),
     },
       h('td', {}, t.txnNo.slice(-4), h('span', { class: 'items-sum' }, timeOf(t.createdAt))),
-      h('td', {}, items.length > 40 ? `${items.slice(0, 40)}…` : items,
+      h('td', {}, itemsCell(t),
         h('span', { class: 'items-sum' }, `${label(CHANNELS, t.channel)}・${label(PAYMENTS, t.payment)}`)),
       h('td', { class: 'num' }, money(t.itemQty)),
       h('td', { class: 'num' }, dollars(t.total)),
       h('td', { class: 'keep' },
         t.status === 'voided' ? h('span', { class: 'badge badge-disc' }, '已刪除') : null,
         t.editCount > 0 ? h('span', { class: 'badge badge-warn' }, `已修改${t.editCount}次`) : null),
-    );
-    });
+    ));
 
     const listEl = h('div', { class: 'hist-list' },
       h('table', { class: 'list-table' },
@@ -135,8 +136,160 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
         h('tbody', {}, rows)),
       list.length ? null : h('div', { class: 'placeholder' }, ui.txns.length ? '沒有符合條件的交易' : '這一天沒有交易'),
     );
-    const t = ui.txns.find((x) => x.id === ui.selectedId);
-    mainEl.replaceChildren(h('div', { class: 'hist' }, listEl, renderDetail(t)));
+    // 被篩選掉的交易不顯示明細，避免看到的明細不在左側清單中
+    const t = list.find((x) => x.id === ui.selectedId);
+    mainEl.replaceChildren(h('div', { class: 'hist' },
+      h('div', { class: 'hist-left' }, filterBar(), resultLine(list), listEl),
+      renderDetail(t)));
+  }
+
+  // ───── 篩選 ─────
+  const filtering = () => F.products.size + F.payments.size + F.channels.size > 0;
+  /** 明細是否含所選品項（組合商品的內容也算） */
+  const hitLine = (l) => F.products.has(l.productId) || l.components.some((c) => F.products.has(c.productId));
+  /** 明細中所選品項的數量 */
+  const hitQty = (l) => (F.products.has(l.productId) ? l.qty : 0) +
+    l.components.reduce((s, c) => s + (F.products.has(c.productId) ? c.qty * l.qty : 0), 0);
+
+  function matches(t) {
+    if (!ui.includeVoided && t.status !== 'completed') return false;
+    if (F.payments.size && !F.payments.has(t.payment)) return false;
+    if (F.channels.size && !F.channels.has(t.channel)) return false;
+    if (F.products.size && !t.lines.some(hitLine)) return false;
+    const q = ui.search.toLowerCase();
+    if (q && ![t.txnNo, t.refNo, t.note || '', ...t.lines.map((l) => l.name)].some((s) => s.toLowerCase().includes(q))) return false;
+    return true;
+  }
+
+  /** 品項欄：篩選品項時，符合的品項排在前面並標示 */
+  function itemsCell(t) {
+    const lines = F.products.size ? [...t.lines].sort((a, b) => hitLine(b) - hitLine(a)) : t.lines;
+    const parts = [];
+    lines.forEach((l, i) => {
+      if (i) parts.push('、');
+      const txt = `${l.name}×${l.qty}`;
+      parts.push(F.products.size && hitLine(l) ? h('mark', { class: 'hit' }, txt) : txt);
+    });
+    return h('span', { class: 'items-text' }, parts);
+  }
+
+  function resultLine(list) {
+    const done = list.filter((t) => t.status === 'completed');
+    const amount = done.reduce((s, t) => s + t.total, 0);
+    const narrowed = filtering() || ui.search;
+    const parts = [
+      narrowed ? `符合 ${list.length} 筆` : `共 ${list.length} 筆`,
+      `金額 ${dollars(amount)}`,
+      F.products.size ? `所選品項共 ${money(done.reduce((s, t) => s + t.lines.reduce((a, l) => a + hitQty(l), 0), 0))} 個` : null,
+    ].filter(Boolean);
+    return h('div', { class: 'hist-result' },
+      h('span', {}, parts.join('　·　')),
+      narrowed ? h('button', { class: 'link', id: 'clear-filters', onclick: clearFilters }, '清除篩選') : null);
+  }
+
+  function clearFilters() {
+    F.products.clear(); F.payments.clear(); F.channels.clear();
+    ui.search = ''; searchInput.value = '';
+    ui.popover = null;
+    renderMain();
+  }
+
+  function toggle(set, key) {
+    if (set.has(key)) set.delete(key); else set.add(key);
+    renderMain();
+  }
+
+  /** 當天各品項的售出數量（不含已刪除的交易） */
+  function soldQty() {
+    const m = new Map();
+    const add = (id, n) => m.set(id, (m.get(id) || 0) + n);
+    for (const t of ui.txns) {
+      if (t.status !== 'completed') continue;
+      for (const l of t.lines) {
+        add(l.productId, l.qty);
+        for (const c of l.components) add(c.productId, c.qty * l.qty);
+      }
+    }
+    return m;
+  }
+
+  /** 品項選項：依分類分組；停用的商品只在當天有賣出或已選取時列出 */
+  function productGroups(sold) {
+    const { categories, products } = state.catalog;
+    const known = new Set(products.map((p) => p.id));
+    const groups = categories.map((c) => ({
+      key: `c${c.id}`, name: c.name,
+      items: products.filter((p) => p.categoryId === c.id && (p.active || sold.has(p.id) || F.products.has(p.id)))
+        .map((p) => ({ id: p.id, name: p.name })),
+    }));
+    // 已從商品設定中刪除、但交易中仍有的品項
+    const gone = new Map();
+    for (const t of ui.txns) for (const l of t.lines) if (!known.has(l.productId)) gone.set(l.productId, l.name);
+    groups.push({ key: 'gone', name: '其他', items: [...gone].map(([id, name]) => ({ id, name })) });
+    return groups.filter((g) => g.items.length);
+  }
+
+  function countBy(key) {
+    const m = new Map();
+    for (const t of ui.txns) if (t.status === 'completed') m.set(t[key], (m.get(t[key]) || 0) + 1);
+    return m;
+  }
+
+  function filterBar() {
+    const sold = soldQty();
+    const groups = productGroups(sold);
+    const productName = (id) => groups.flatMap((g) => g.items).find((p) => p.id === id)?.name ?? '';
+    const fbtn = (key, title, set, nameOf) => {
+      const n = set.size;
+      const text = n === 0 ? title : n === 1 ? `${title}：${nameOf([...set][0])}` : `${title}（${n}）`;
+      return h('button', {
+        class: ['filter-btn', n ? 'on' : '', ui.popover === key ? 'open' : ''].join(' '),
+        'data-filter': key,
+        onclick: () => { ui.popover = ui.popover === key ? null : key; renderMain(); },
+      }, h('span', {}, text), icon('chevronDown', 16));
+    };
+    const wrap = (key, button, pop) => h('div', { class: 'filter-wrap' }, button, ui.popover === key ? pop() : null);
+
+    return h('div', { class: 'filter-bar' },
+      ui.popover ? h('div', { class: 'pop-backdrop', onclick: () => { ui.popover = null; renderMain(); } }) : null,
+      icon('filter', 18),
+      wrap('products', fbtn('products', '品項', F.products, productName), () => productPopover(groups, sold)),
+      wrap('payments', fbtn('payments', '付款方式', F.payments, (c) => label(PAYMENTS, c)),
+        () => optionPopover(PAYMENTS, F.payments, countBy('payment'))),
+      wrap('channels', fbtn('channels', '銷售方式', F.channels, (c) => label(CHANNELS, c)),
+        () => optionPopover(CHANNELS, F.channels, countBy('channel'))),
+    );
+  }
+
+  const chip = (text, count, on, onclick, unit = '') => h('button', {
+    class: ['chip', on ? 'on' : '', count ? '' : 'zero'].join(' '), onclick, 'aria-pressed': on ? 'true' : 'false',
+  }, h('span', {}, text), h('small', {}, `${money(count)}${unit}`));
+
+  const popFoot = (set, unit) => h('div', { class: 'pop-foot' },
+    h('span', {}, set.size ? `已選 ${set.size} ${unit}` : '可複選；未選＝全部'),
+    set.size ? h('button', { class: 'link', onclick: () => { set.clear(); renderMain(); } }, '清除') : null,
+    h('div', { class: 'spacer' }),
+    btn('完成', 'btn-primary btn-sm', () => { ui.popover = null; renderMain(); }));
+
+  function productPopover(groups, sold) {
+    if (!groups.length) return h('div', { class: 'popover' }, h('div', { class: 'pop-empty' }, '尚未建立商品'));
+    if (!groups.some((g) => g.key === ui.popCat)) ui.popCat = groups[0].key;
+    const g = groups.find((x) => x.key === ui.popCat);
+    return h('div', { class: 'popover popover-wide' },
+      h('div', { class: 'pop-tabs' }, groups.map((x) => h('button', {
+        class: x.key === ui.popCat ? 'on' : '',
+        onclick: () => { ui.popCat = x.key; renderMain(); },
+      }, x.name, x.items.some((p) => F.products.has(p.id)) ? h('i', { class: 'pop-dot' }) : null))),
+      h('div', { class: 'chips' }, g.items.map((p) =>
+        chip(p.name, sold.get(p.id) || 0, F.products.has(p.id), () => toggle(F.products, p.id), ' 個'))),
+      popFoot(F.products, '項'));
+  }
+
+  function optionPopover(options, set, counts) {
+    return h('div', { class: 'popover' },
+      h('div', { class: 'chips chips-col' }, options.map((o) =>
+        chip(o.label, counts.get(o.code) || 0, set.has(o.code), () => toggle(set, o.code), ' 筆'))),
+      popFoot(set, '種'));
   }
 
   function renderDetail(t) {
@@ -156,7 +309,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
           t.refNo ? [h('span', {}, '百貨單號'), h('div', {}, t.refNo)] : null,
           t.note ? [h('span', {}, '備註'), h('div', {}, t.note)] : null,
         ),
-        linesTable(t),
+        linesTable(t, F.products.size ? hitLine : null),
         boxesTable(t),
         h('div', { class: 'detail-total' },
           h('span', {}, `原價 ${money(t.subtotal)}`),
@@ -220,7 +373,14 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     }
   }
 
-  const m = openModal({ title: '交易查詢', size: 'full', body: root });
+  const m = openModal({
+    title: '交易查詢', size: 'full', body: root,
+    // 篩選選單展開時，Esc 先收起選單，不關閉整個交易查詢
+    onKey: (e) => {
+      if (e.key === 'Escape' && ui.popover) { ui.popover = null; renderMain(); return true; }
+      return false;
+    },
+  });
   load();
   return m.promise;
 }
@@ -229,10 +389,10 @@ function stat(name, value, hl = false) {
   return h('div', { class: `stat ${hl ? 'hl' : ''}` }, h('span', {}, name), h('b', {}, value));
 }
 
-function linesTable(t) {
+function linesTable(t, isHit) {
   return h('table', { class: 'detail-lines' },
     h('thead', {}, h('tr', {}, h('th', {}, '品名'), h('th', { class: 'num' }, '數量'), h('th', { class: 'num' }, '單價'), h('th', { class: 'num' }, '折扣'), h('th', { class: 'num' }, '小計'))),
-    h('tbody', {}, t.lines.map((l) => h('tr', {},
+    h('tbody', {}, t.lines.map((l) => h('tr', { class: isHit?.(l) ? 'hit' : '' },
       h('td', {}, l.name,
         l.isComp ? h('span', { class: 'badge badge-comp' }, '招待') : null,
         l.components.length ? h('span', { class: 'items-sum' }, componentsText(l.components)) : null),

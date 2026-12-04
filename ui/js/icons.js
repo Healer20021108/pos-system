@@ -22,6 +22,8 @@ const PATHS = {
   search: ['C11 11 6.5', 'M16 16l4.5 4.5'],
   chevronRight: ['M9 6l6 6-6 6'],
   chevronLeft: ['M15 6l-6 6 6 6'],
+  chevronDown: ['M6 9l6 6 6-6'],
+  filter: ['M4 5h16l-6 7.5V19l-4-2v-4.5z'],
 };
 
 /** 建立圖示：icon('box')、icon('x', 16) */

@@ -14,7 +14,7 @@ import {
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
-import { openVariantDialog, priceRange, tempTag } from './variant.js';
+import { openVariantDialog, tempTag } from './variant.js';
 import { openCheckoutDialog } from './checkout.js';
 import { openHistory } from './history.js';
 import { openSettings } from './settings.js';
@@ -221,10 +221,8 @@ function renderCatalog() {
     return h('button', { class: `prod ${n ? 'has' : ''}`, onclick: () => onProduct(p) },
       h('span', { class: 'prod-bar', style: { background: productColor(p) } }),
       h('span', { class: 'prod-name' }, p.name),
-      h('span', { class: 'prod-foot' },
-        h('span', { class: 'prod-price' }, priceRange(p)),
-        tag ? h('span', { class: 'prod-tag' }, tag) : null,
-        n ? h('span', { class: 'prod-count' }, n) : null),
+      tag ? h('span', { class: 'prod-foot' }, h('span', { class: 'prod-tag' }, tag)) : null,
+      n ? h('span', { class: 'prod-count' }, n) : null,
     );
   };
   $('products').replaceChildren(...(prods.length
