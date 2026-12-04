@@ -143,7 +143,9 @@ function renderCart() {
   const ptag = $('packing-tag');
   ptag.hidden = !manual;
   if (manual) {
-    const txt = state.packing.counts.map((x) => `${x.size}入×${x.count}`).join('、') || '全部散裝';
+    const three = threeBoxQty();
+    const txt = [...state.packing.counts.map((x) => `${x.size}入×${x.count}`), three ? `三入×${three}` : null]
+      .filter(Boolean).join('、') || '全部散裝';
     ptag.replaceChildren(h('span', {}, icon('box', 16), `指定裝盒：${txt}`), h('span', { class: 'link' }, '調整'));
   }
   // 沒有優惠也沒有指定裝盒時不顯示小計區
