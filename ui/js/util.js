@@ -5,7 +5,13 @@ export function h(tag, attrs = {}, ...children) {
     if (v == null || v === false) continue;
     if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') {
+      // CSS 變數（--name）要用 setProperty 才會生效
+      for (const [prop, val] of Object.entries(v)) {
+        if (prop.startsWith('--')) el.style.setProperty(prop, val);
+        else el.style[prop] = val;
+      }
+    }
     else if (k in el && typeof v !== 'string') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
@@ -18,6 +24,18 @@ function append(el, children) {
     if (c == null || c === false) continue;
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
+}
+
+/**
+ * 把顏色與白色混合，得到淡色：tint('#c0504d', 0.1) → 10% 的原色。
+ * 顏色格式不對時回傳淡灰色。
+ */
+export function tint(hex, amount) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? '').trim());
+  if (!m) return '#f5f5f4';
+  const n = parseInt(m[1], 16);
+  const mix = (c) => Math.round(255 + (c - 255) * amount).toString(16).padStart(2, '0');
+  return `#${mix(n >> 16)}${mix((n >> 8) & 255)}${mix(n & 255)}`;
 }
 
 /** 金額格式：1234 → "1,234" */

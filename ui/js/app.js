@@ -1,6 +1,6 @@
 // 主畫面：點單區（左）、訂單（右：明細、金額、數字鍵、結帳）。
 
-import { h, money, dollars, componentsText, weekday, todayStr } from './util.js';
+import { h, money, dollars, componentsText, weekday, todayStr, tint } from './util.js';
 import { api, isDemo } from './api.js';
 import { discountLabel, parseRate, boxHint } from './calc.js';
 import { boxLabel } from './boxes.js';
@@ -140,7 +140,7 @@ function renderCart() {
   $('cart-empty').hidden = state.lines.length > 0;
 
   // 金額
-  $('t-qty').textContent = c.itemQty ? `${money(c.itemQty)} 件` : '';
+  $('t-qty').textContent = c.itemQty ? `${state.lines.length} 項 · ${money(c.itemQty)} 件` : '';
   $('t-sub').textContent = dollars(c.subtotal);
   // 沒有任何優惠時小計＝應收，不重複顯示
   $('sum-sub').hidden = !(c.boxDiscount || c.lineDiscount || c.orderDiscount);
@@ -159,6 +159,8 @@ function renderCart() {
     const txt = state.packing.counts.map((x) => `${x.size}入×${x.count}`).join('、') || '全部散裝';
     ptag.replaceChildren(h('span', {}, icon('box', 16), `指定裝盒：${txt}`), h('span', { class: 'link' }, '調整'));
   }
+  // 沒有優惠也沒有指定裝盒時不顯示小計區
+  $('summary').hidden = $('sum-sub').hidden && ptag.hidden;
 
   const hint = boxHint(c, pricingContext(), state.packing);
   const hintEl = $('box-hint');
@@ -185,12 +187,18 @@ function renderCart() {
   co.disabled = empty;
   co.classList.toggle('editing', !!state.editing);
   $('checkout-label').textContent = state.editing ? '儲存修改' : '結帳';
-  $('checkout-amount').textContent = empty ? '' : dollars(c.total);
 
   // 版面（湊盒提示、小計列）都更新完才捲動，否則清單高度還會再變
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
   if (flashed && flashed === state.lines.at(-1)?.uid) $('cart-wrap').scrollTop = $('cart-wrap').scrollHeight;
   else body.querySelector('.line.selected')?.scrollIntoView({ block: 'nearest' });
+  markScrolled();
+}
+
+/** 清單往下捲時，上緣淡出，避免被切一半的品項看起來像畫面錯誤 */
+function markScrolled() {
+  const wrap = $('cart-wrap');
+  wrap.classList.toggle('scrolled', wrap.scrollTop > 2);
 }
 
 function renderCatalog() {
@@ -199,8 +207,9 @@ function renderCatalog() {
 
   $('categories').replaceChildren(...cats.map((c) => h('button', {
     class: `cat ${c.id === state.activeCategoryId ? 'on' : ''}`,
+    style: { '--c': c.color },
     onclick: () => { state.activeCategoryId = c.id; renderCatalog(); },
-  }, h('span', { class: 'cat-dot', style: { background: c.color } }), c.name)));
+  }, h('span', { class: 'cat-dot' }), c.name)));
 
   // 每個商品在目前訂單中的數量（顯示在按鍵右上角）
   const inCart = new Map();
@@ -218,10 +227,15 @@ function renderCatalog() {
   const button = (p) => {
     const tag = p.variants?.length ? tempTag(p) : p.isPlain ? '原味' : '';
     const n = inCart.get(p.id);
-    return h('button', { class: `prod ${n ? 'has' : ''}`, onclick: () => onProduct(p) },
-      h('span', { class: 'prod-bar', style: { background: productColor(p) } }),
+    const color = productColor(p);
+    // 按鍵底色為商品（分類）顏色的淡色
+    return h('button', {
+      class: `prod ${n ? 'has' : ''}`,
+      style: { '--c': color, '--c-bg': tint(color, 0.07), '--c-deco': tint(color, 0.13), '--c-press': tint(color, 0.15) },
+      onclick: () => onProduct(p),
+    },
       h('span', { class: 'prod-name' }, p.name),
-      tag ? h('span', { class: 'prod-foot' }, h('span', { class: 'prod-tag' }, tag)) : null,
+      tag ? h('span', { class: 'prod-tag' }, tag) : null,
       n ? h('span', { class: 'prod-count' }, n) : null,
     );
   };
@@ -244,16 +258,18 @@ function renderNumpad() {
 function renderClock() {
   const d = new Date();
   const p = (x) => String(x).padStart(2, '0');
-  $('clock').textContent = `${p(d.getMonth() + 1)}/${p(d.getDate())}（${weekday(todayStr(d))}）${p(d.getHours())}:${p(d.getMinutes())}`;
+  $('clock-date').textContent = `${p(d.getMonth() + 1)}/${p(d.getDate())}（${weekday(todayStr(d))}）`;
+  $('clock').textContent = `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 async function refreshStatus() {
   try {
     const s = await api.dailySummary(todayStr());
-    $('status-today').textContent = `今日 ${s.txnCount} 筆 · ${dollars(s.total)}`;
+    $('status-today').textContent = `${s.txnCount} 筆 · ${dollars(s.total)}`;
   } catch { /* 狀態列失敗不影響操作 */ }
+  $('status-last-wrap').hidden = !state.lastTxn;
   $('status-last').textContent = state.lastTxn
-    ? `上一筆 #${state.lastTxn.txnNo.slice(-4)} ${dollars(state.lastTxn.total)}`
+    ? `#${state.lastTxn.txnNo.slice(-4)} ${dollars(state.lastTxn.total)}`
     : '';
 }
 
@@ -433,6 +449,7 @@ function applyBootstrap(b) {
 // ───────────────────────── 事件 ─────────────────────────
 
 function wire() {
+  $('cart-wrap').addEventListener('scroll', markScrolled, { passive: true });
   $('num-keys').addEventListener('click', (e) => {
     const k = e.target.closest('[data-k]')?.dataset.k;
     if (k) onNumKey(k);
