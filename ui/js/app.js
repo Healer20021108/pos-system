@@ -84,22 +84,6 @@ function lineEl(l, i) {
         h('b', {}, dollars(l.lineTotal)),
         l.discount ? h('s', {}, dollars(l.gross)) : null),
     ),
-    selected ? lineActions(l) : null,
-  );
-}
-
-/** 選取品項下方的操作列 */
-function lineActions(l) {
-  const qtyDelta = (d) => { const e = changeQty(d); if (e) toast(e, 'warn'); };
-  return h('div', { class: 'line-actions', onclick: (e) => e.stopPropagation() },
-    h('div', { class: 'stepper-sm' },
-      h('button', { id: 'btn-minus', disabled: l.qty <= 1, onclick: () => qtyDelta(-1), 'aria-label': '數量減一' }, icon('minus', 18)),
-      h('button', { class: 'qty-val', onclick: onQtyKey, title: '輸入數量' }, l.qty),
-      h('button', { id: 'btn-plus', disabled: l.qty >= MAX_QTY, onclick: () => qtyDelta(1), 'aria-label': '數量加一' }, icon('plus', 18))),
-    h('div', { class: 'spacer' }),
-    h('button', { class: 'act', onclick: () => openDiscountDialog() }, icon('percent', 17), '折扣'),
-    h('button', { class: `act ${l.isComp ? 'on' : ''}`, id: 'fn-comp', onclick: onComp }, icon('gift', 17), l.isComp ? '取消招待' : '招待'),
-    h('button', { class: 'act danger', id: 'fn-remove', onclick: onRemove }, icon('trash', 17), '移除'),
   );
 }
 
@@ -253,6 +237,12 @@ function nameWithBreak(name) {
 
 function renderNumpad() {
   const sel = selectedLine();
+  // 功能鍵作用在選取的品項
+  for (const id of ['fn-qty', 'fn-comp', 'fn-remove']) $(id).disabled = !sel;
+  $('fn-discount').disabled = !state.lines.length;
+  const comp = $('fn-comp');
+  comp.classList.toggle('on', !!sel?.isComp);
+  comp.querySelector('span').textContent = sel?.isComp ? '取消招待' : '招待';
   $('num-value').textContent = buffer;
   $('num-display').classList.toggle('active', !!buffer);
   const rate = parseRate(buffer);
@@ -464,7 +454,10 @@ function wire() {
   $('fn-history').onclick = () => openHistory({ onEdit: onEditTxn }).then(refreshStatus);
   $('btn-report').onclick = () => openHistory({ onEdit: onEditTxn, tab: 'report' }).then(refreshStatus);
   $('fn-clear').onclick = onClear;
+  $('fn-qty').onclick = onQtyKey;
   $('fn-discount').onclick = onDiscountKey;
+  $('fn-comp').onclick = onComp;
+  $('fn-remove').onclick = onRemove;
   $('fn-box').onclick = onPacking;
   $('packing-tag').onclick = onPacking;
   $('fn-checkout').onclick = onCheckout;

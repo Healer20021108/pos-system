@@ -25,6 +25,7 @@ const PATHS = {
   chevronDown: ['M6 9l6 6 6-6'],
   filter: ['M4 5h16l-6 7.5V19l-4-2v-4.5z'],
   download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
+  hash: ['M10 4 8 20', 'M16 4l-2 16', 'M5 9h15', 'M4 15h15'],
   calendar: ['M6 5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z', 'M4 10h16', 'M8 3v4', 'M16 3v4'],
 };
 

@@ -67,11 +67,18 @@
               <span class="num-hint" id="num-hint"></span>
               <span class="num-value" id="num-value"></span>
             </div>
+            <!-- 選取品項的功能鍵 -->
+            <div class="fn-row" id="fn-row">
+              <button class="fn-key" id="fn-qty" title="先輸入數字再按＝改為該數量；沒輸入數字時開啟數量視窗（*）"><i data-icon="hash" data-size="18"></i><span>數量</span></button>
+              <button class="fn-key" id="fn-discount" title="先輸入折數再按＝選取品項打折；沒輸入數字時開啟折扣視窗（/）"><i data-icon="percent" data-size="18"></i><span>折扣</span></button>
+              <button class="fn-key" id="fn-comp" title="把選取品項設為招待（金額 0）"><i data-icon="gift" data-size="18"></i><span>招待</span></button>
+              <button class="fn-key danger" id="fn-remove" title="移除選取品項（Delete）"><i data-icon="trash" data-size="18"></i><span>移除</span></button>
+            </div>
             <div class="num-keys" id="num-keys">
-              <button class="nk" data-k="7">7</button><button class="nk" data-k="8">8</button><button class="nk" data-k="9">9</button><button class="nk nk-fn" data-k="back" title="倒退（Backspace）" aria-label="倒退"><i data-icon="backspace"></i></button>
-              <button class="nk" data-k="4">4</button><button class="nk" data-k="5">5</button><button class="nk" data-k="6">6</button><button class="nk nk-fn" data-k="clear" title="清除（Esc）">C</button>
-              <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button><button class="nk nk-fn nk-text" data-k="qty" title="把數字設為選取品項的數量（*）">數量</button>
-              <button class="nk nk-zero" data-k="0">0</button><button class="nk" data-k="00">00</button><button class="nk nk-fn nk-text" id="fn-discount" title="輸入折數後按＝選取品項打折（/）">折扣</button>
+              <button class="nk" data-k="7">7</button><button class="nk" data-k="8">8</button><button class="nk" data-k="9">9</button><button class="nk nk-fn nk-tall" data-k="back" title="倒退（Backspace）" aria-label="倒退"><i data-icon="backspace"></i></button>
+              <button class="nk" data-k="4">4</button><button class="nk" data-k="5">5</button><button class="nk" data-k="6">6</button>
+              <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button><button class="nk nk-fn nk-tall" data-k="clear" title="清除輸入的數字（Esc）">C</button>
+              <button class="nk nk-zero" data-k="0">0</button><button class="nk" data-k="00">00</button>
             </div>
           </div>
 
