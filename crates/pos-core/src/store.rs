@@ -633,6 +633,173 @@ impl Store {
         Ok(txns)
     }
 
+    /// 交易紀錄的分頁查詢：篩選與搜尋都在資料庫中完成，只回傳一頁的交易，
+    /// 避免長區間（例如一整年）把所有明細一次傳到畫面。
+    pub fn query_transactions(&self, q: &TxnQuery) -> Result<TxnPage> {
+        check_range(&q.from, &q.to)?;
+        let limit = q.limit.clamp(1, 500);
+        let offset = q.offset.max(0);
+
+        // 條件一律用參數傳入（不把使用者輸入拼進 SQL）
+        let mut wh = vec!["t.business_date BETWEEN ? AND ?".to_string()];
+        let mut args: Vec<rusqlite::types::Value> =
+            vec![q.from.clone().into(), q.to.clone().into()];
+        if !q.include_voided {
+            wh.push("t.status = 'completed'".into());
+        }
+        let list = |n: usize| vec!["?"; n].join(",");
+        if !q.payments.is_empty() {
+            wh.push(format!("t.payment IN ({})", list(q.payments.len())));
+            args.extend(q.payments.iter().map(|x| x.clone().into()));
+        }
+        if !q.channels.is_empty() {
+            wh.push(format!("t.channel IN ({})", list(q.channels.len())));
+            args.extend(q.channels.iter().map(|x| x.clone().into()));
+        }
+        let products = list(q.products.len());
+        if !q.products.is_empty() {
+            wh.push(format!(
+                "EXISTS (SELECT 1 FROM transaction_lines l WHERE l.txn_id = t.id AND (l.product_id IN ({products})
+                   OR EXISTS (SELECT 1 FROM json_each(l.components_json) j
+                              WHERE json_extract(j.value, '$.productId') IN ({products}))))"
+            ));
+            for _ in 0..2 {
+                args.extend(q.products.iter().map(|&x| x.into()));
+            }
+        }
+        let search = q.search.trim().to_lowercase();
+        if !search.is_empty() {
+            wh.push(
+                "(instr(lower(t.txn_no), ?1s) > 0 OR instr(lower(t.ref_no), ?1s) > 0 OR instr(lower(t.note), ?1s) > 0
+                  OR EXISTS (SELECT 1 FROM transaction_lines l WHERE l.txn_id = t.id AND instr(lower(l.name), ?1s) > 0))"
+                    .replace("?1s", "?"),
+            );
+            for _ in 0..4 {
+                args.push(search.clone().into());
+            }
+        }
+        let wh = wh.join(" AND ");
+        let p = rusqlite::params_from_iter(args.iter());
+
+        let (total_count, amount): (i64, i64) = self.conn.query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN t.status = 'completed' THEN t.total END), 0)
+                 FROM transactions t WHERE {wh}"
+            ),
+            p,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+
+        let mut hit_qty = 0;
+        if !q.products.is_empty() {
+            let ids: Vec<rusqlite::types::Value> = q.products.iter().map(|&x| x.into()).collect();
+            let with = |extra: &[rusqlite::types::Value]| {
+                let mut v = args.clone();
+                v.extend_from_slice(extra);
+                v
+            };
+            let direct: i64 = self.conn.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM(l.qty), 0) FROM transaction_lines l JOIN transactions t ON t.id = l.txn_id
+                     WHERE {wh} AND t.status = 'completed' AND l.product_id IN ({products})"
+                ),
+                rusqlite::params_from_iter(with(&ids).iter()),
+                |r| r.get(0),
+            )?;
+            let in_combo: i64 = self.conn.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM(json_extract(j.value, '$.qty') * l.qty), 0)
+                     FROM transaction_lines l JOIN transactions t ON t.id = l.txn_id, json_each(l.components_json) j
+                     WHERE {wh} AND t.status = 'completed' AND json_extract(j.value, '$.productId') IN ({products})"
+                ),
+                rusqlite::params_from_iter(with(&ids).iter()),
+                |r| r.get(0),
+            )?;
+            hit_qty = direct + in_combo;
+        }
+
+        let mut page_args = args.clone();
+        page_args.push(limit.into());
+        page_args.push(offset.into());
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TXN_COLS} FROM transactions t WHERE {wh}
+             ORDER BY t.business_date DESC, t.seq DESC LIMIT ? OFFSET ?"
+        ))?;
+        let mut items = stmt
+            .query_map(rusqlite::params_from_iter(page_args.iter()), row_to_txn)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for t in &mut items {
+            t.lines = self.lines_of(t.id)?;
+        }
+
+        let facets = if q.with_facets {
+            Some(self.txn_facets(&q.from, &q.to)?)
+        } else {
+            None
+        };
+        Ok(TxnPage {
+            items,
+            total_count,
+            amount,
+            hit_qty,
+            offset,
+            limit,
+            facets,
+        })
+    }
+
+    /// 查詢期間各品項售出數量、各付款／銷售方式筆數（不含已刪除的交易）。
+    fn txn_facets(&self, from: &str, to: &str) -> Result<TxnFacets> {
+        let mut products: BTreeMap<i64, FacetItem> = BTreeMap::new();
+        let mut add = |id: i64, name: String, qty: i64| {
+            products
+                .entry(id)
+                .or_insert(FacetItem {
+                    product_id: id,
+                    name,
+                    qty: 0,
+                })
+                .qty += qty;
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT l.product_id, MAX(l.name), SUM(CASE WHEN t.status = 'completed' THEN l.qty ELSE 0 END)
+             FROM transaction_lines l JOIN transactions t ON t.id = l.txn_id
+             WHERE t.business_date BETWEEN ?1 AND ?2 GROUP BY l.product_id",
+        )?;
+        for row in stmt.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+            let (id, name, qty) = row?;
+            add(id, name, qty);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT json_extract(j.value, '$.productId'), MAX(json_extract(j.value, '$.name')),
+                    SUM(CASE WHEN t.status = 'completed' THEN json_extract(j.value, '$.qty') * l.qty ELSE 0 END)
+             FROM transaction_lines l JOIN transactions t ON t.id = l.txn_id, json_each(l.components_json) j
+             WHERE t.business_date BETWEEN ?1 AND ?2 GROUP BY 1",
+        )?;
+        for row in stmt.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+            let (id, name, qty) = row?;
+            add(id, name, qty);
+        }
+        let count_by = |col: &str| -> Result<Vec<FacetCount>> {
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {col}, COUNT(*) FROM transactions
+                 WHERE business_date BETWEEN ?1 AND ?2 AND status = 'completed' GROUP BY {col} ORDER BY {col}"
+            ))?;
+            let rows = stmt.query_map([from, to], |r| {
+                Ok(FacetCount {
+                    code: r.get(0)?,
+                    count: r.get(1)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        };
+        Ok(TxnFacets {
+            products: products.into_values().collect(),
+            payments: count_by("payment")?,
+            channels: count_by("channel")?,
+        })
+    }
+
     /// 修改已記錄的交易內容。序號、建立時間不變，修改次數 +1。
     pub fn update_transaction(
         &mut self,
@@ -1477,6 +1644,211 @@ mod tests {
             .unwrap();
         s.fill_default_short_names().unwrap();
         assert_eq!(short(&s, "花生糖霜甜甜圈"), "自己取");
+    }
+
+    #[test]
+    fn query_transactions_matches_full_filter() {
+        let mut s = Store::open_in_memory().unwrap();
+        let prods: Vec<Product> = s
+            .catalog()
+            .unwrap()
+            .products
+            .into_iter()
+            .filter(|p| p.variants.is_empty() && p.price > 0)
+            .take(8)
+            .collect();
+        let line = |p: &Product, qty: i64| DraftLine {
+            product_id: p.id,
+            name: p.name.clone(),
+            unit_price: p.price,
+            qty,
+            discount: 0,
+            is_comp: false,
+            combo_size: 0,
+            components: vec![],
+        };
+        let chans = ["takeout", "ubereats", "foodpanda"];
+        let pays = ["cash", "card", "mall"];
+        let mut n = 0u64;
+        for d in 1..=4u32 {
+            for k in 0..15u64 {
+                n += 1;
+                let mut lines = vec![line(&prods[(n % 8) as usize], 1 + (n % 3) as i64)];
+                if n.is_multiple_of(2) {
+                    lines.push(line(&prods[((n * 3) % 8) as usize], 2));
+                }
+                if n.is_multiple_of(7) {
+                    // 組合商品：內容含其他品項
+                    let mut combo = line(&prods[7], 1);
+                    combo.combo_size = 3;
+                    combo.components = vec![
+                        ComboComponent {
+                            product_id: prods[1].id,
+                            name: prods[1].name.clone(),
+                            qty: 2,
+                        },
+                        ComboComponent {
+                            product_id: prods[2].id,
+                            name: prods[2].name.clone(),
+                            qty: 1,
+                        },
+                    ];
+                    lines.push(combo);
+                }
+                let mut draft = simple_draft(&s, 1);
+                draft.lines = lines;
+                draft.channel = chans[(n % 3) as usize].into();
+                draft.payment = pays[((n / 3) % 3) as usize].into();
+                draft.ref_no = if n.is_multiple_of(5) {
+                    format!("AB-{n}")
+                } else {
+                    String::new()
+                };
+                draft.note = if n.is_multiple_of(11) {
+                    "Birthday 預訂".into()
+                } else {
+                    String::new()
+                };
+                let t = s.checkout(&draft, at(d, 9 + (k % 10) as u32)).unwrap();
+                if n.is_multiple_of(9) {
+                    s.void_transaction(t.id, "測試", at(d, 20)).unwrap();
+                }
+            }
+        }
+        let all = s
+            .list_transactions_between("2026-12-01", "2026-12-04", true)
+            .unwrap();
+        let hit = |l: &TxnLine, ids: &[i64]| {
+            ids.contains(&l.product_id) || l.components.iter().any(|c| ids.contains(&c.product_id))
+        };
+        let hit_qty = |l: &TxnLine, ids: &[i64]| {
+            (if ids.contains(&l.product_id) {
+                l.qty
+            } else {
+                0
+            }) + l
+                .components
+                .iter()
+                .filter(|c| ids.contains(&c.product_id))
+                .map(|c| c.qty * l.qty)
+                .sum::<i64>()
+        };
+        let queries = vec![
+            (true, "", vec![], vec![], vec![]),
+            (false, "", vec![], vec![], vec![]),
+            (true, "", vec![prods[1].id], vec![], vec![]),
+            (
+                true,
+                "",
+                vec![prods[1].id, prods[5].id],
+                vec!["cash".to_string()],
+                vec![],
+            ),
+            (
+                false,
+                "",
+                vec![],
+                vec!["card".to_string(), "mall".to_string()],
+                vec!["ubereats".to_string()],
+            ),
+            (true, "birthday", vec![], vec![], vec![]),
+            (true, "ab-1", vec![], vec![], vec![]),
+            (true, &prods[3].name[..6], vec![], vec![], vec![]),
+            (true, "-0012", vec![], vec![], vec![]),
+            (true, "100%_", vec![], vec![], vec![]),
+        ];
+        for (inc, search, products, payments, channels) in queries {
+            let want: Vec<&Transaction> = all
+                .iter()
+                .filter(|t| inc || t.status == TxnStatus::Completed)
+                .filter(|t| payments.is_empty() || payments.contains(&t.payment))
+                .filter(|t| channels.is_empty() || channels.contains(&t.channel))
+                .filter(|t| products.is_empty() || t.lines.iter().any(|l| hit(l, &products)))
+                .filter(|t| {
+                    let q = search.to_lowercase();
+                    q.is_empty()
+                        || [t.txn_no.as_str(), &t.ref_no, &t.note]
+                            .iter()
+                            .copied()
+                            .chain(t.lines.iter().map(|l| l.name.as_str()))
+                            .any(|x| x.to_lowercase().contains(&q))
+                })
+                .collect();
+            let done = || want.iter().filter(|t| t.status == TxnStatus::Completed);
+            let mut q = TxnQuery {
+                from: "2026-12-01".into(),
+                to: "2026-12-04".into(),
+                include_voided: inc,
+                search: search.into(),
+                products: products.clone(),
+                payments,
+                channels,
+                offset: 0,
+                limit: 7,
+                with_facets: false,
+            };
+            let mut got = Vec::new();
+            loop {
+                let page = s.query_transactions(&q).unwrap();
+                assert_eq!(page.total_count as usize, want.len(), "{search}：筆數");
+                assert_eq!(page.amount, done().map(|t| t.total).sum::<i64>());
+                assert_eq!(
+                    page.hit_qty,
+                    done()
+                        .flat_map(|t| &t.lines)
+                        .map(|l| hit_qty(l, &products))
+                        .sum::<i64>()
+                );
+                if page.items.is_empty() {
+                    break;
+                }
+                got.extend(page.items);
+                q.offset += q.limit;
+            }
+            let ids: Vec<i64> = got.iter().map(|t| t.id).collect();
+            let want_ids: Vec<i64> = want.iter().map(|t| t.id).collect();
+            assert_eq!(ids, want_ids, "{search}：順序與內容");
+            assert_eq!(
+                got.iter().map(|t| t.lines.len()).sum::<usize>(),
+                want.iter().map(|t| t.lines.len()).sum::<usize>()
+            );
+        }
+
+        // 篩選選單的統計：不含已刪除
+        let mut q = TxnQuery {
+            from: "2026-12-01".into(),
+            to: "2026-12-04".into(),
+            include_voided: true,
+            search: String::new(),
+            products: vec![],
+            payments: vec![],
+            channels: vec![],
+            offset: 0,
+            limit: 1,
+            with_facets: true,
+        };
+        let f = s.query_transactions(&q).unwrap().facets.unwrap();
+        let done: Vec<&Transaction> = all
+            .iter()
+            .filter(|t| t.status == TxnStatus::Completed)
+            .collect();
+        for item in &f.products {
+            let want: i64 = done
+                .iter()
+                .flat_map(|t| &t.lines)
+                .map(|l| hit_qty(l, &[item.product_id]))
+                .sum();
+            assert_eq!(item.qty, want, "{}", item.name);
+        }
+        let cash = f.payments.iter().find(|c| c.code == "cash").unwrap().count;
+        assert_eq!(
+            cash as usize,
+            done.iter().filter(|t| t.payment == "cash").count()
+        );
+        q.limit = 0;
+        assert_eq!(s.query_transactions(&q).unwrap().limit, 1, "每頁至少 1 筆");
+        q.to = "2027-12-31".into();
+        assert!(s.query_transactions(&q).is_err(), "超過一年");
     }
 
     #[test]

@@ -530,6 +530,34 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
 .export-btn > .icon { color: var(--muted); }
 .export-btn[hidden] { display: none; }
 .export-btn:disabled { cursor: progress; }
+.export-btn.busy { color: var(--text); opacity: 1; }
+
+/* 交易明細分頁 */
+.pager { display: flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0; }
+.pager .btn { display: inline-flex; align-items: center; gap: 4px; }
+.pager-text { display: flex; flex-direction: column; align-items: center; min-width: 120px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.pager-text b { font-size: 14px; }
+.pager-text small { font-size: 12px; color: var(--muted); }
+
+/* 匯出中：蓋住交易查詢畫面，避免匯出時換日期造成誤會 */
+.busy-overlay {
+  position: absolute; inset: 0; z-index: 20; display: grid; place-items: center;
+  background: rgba(255, 255, 255, .72); backdrop-filter: blur(1px);
+}
+.busy-overlay[hidden] { display: none; }
+.busy-card {
+  display: flex; align-items: center; gap: 16px; padding: 20px 24px; max-width: 420px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+}
+.busy-title { font-size: 17px; font-weight: 650; }
+.busy-sub { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.spinner {
+  flex-shrink: 0; width: 30px; height: 30px; border-radius: 50%;
+  border: 3px solid var(--surface-3); border-top-color: var(--text); animation: spin .8s linear infinite;
+}
+.spinner-sm { width: 16px; height: 16px; border-width: 2px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 
 /* 篩選列與下拉選單 */
 .filter-bar { position: relative; z-index: 22; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--faint); }

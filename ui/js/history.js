@@ -10,6 +10,8 @@ import { state } from './store.js';
 import { presets, presetLabel, shiftRange, rangeError, rangeText, dayCount, shortDate } from './range.js';
 
 const ACTION_TEXT = { create: '建立', update: '修改', void: '刪除', restore: '還原' };
+/** 交易明細每頁筆數：篩選與搜尋在資料庫完成，畫面一次只載入一頁 */
+const PAGE_SIZE = 100;
 
 const itemsText = (t) => t.lines.map((l) => `${l.name}×${l.qty}`).join('、');
 const timeOf = (s) => s.slice(11, 16);
@@ -26,7 +28,11 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     draft: null, // 自訂區間編輯中的 { from, to, error }
     includeVoided: true,
     search: '',
-    txns: [],
+    page: { items: [], totalCount: 0, amount: 0, hitQty: 0 }, // 目前這一頁（只含這一頁的交易）
+    offset: 0, // 目前頁的第一筆（0 起算）
+    facets: null, // 查詢期間的品項售出數量、各付款／銷售方式筆數（篩選選單用）
+    listSeq: 0, // 只採用最新一次查詢的結果
+    exporting: null, // 匯出中：{ started, timer }
     summary: null,
     selectedId: null,
     audit: [],
@@ -36,12 +42,17 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
   // 篩選條件（多選）：同一類為「任一符合」，不同類之間為「同時符合」；換日期區間時保留
   const F = { products: new Set(), payments: new Set(), channels: new Set() };
 
-  const root = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } });
+  const root = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, position: 'relative' } });
+  const busyEl = h('div', { class: 'busy-overlay', hidden: true });
   const searchInput = h('input', { class: 'input', type: 'search', placeholder: '搜尋序號／品名／單號／備註' });
-  searchInput.addEventListener('input', () => { ui.search = searchInput.value.trim(); renderMain(); });
+  let searchTimer = 0;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { ui.search = searchInput.value.trim(); ui.offset = 0; reloadList(); }, 250);
+  });
   const searchBox = h('label', { class: 'search-box' }, icon('search', 18), searchInput);
   const voidToggle = h('input', { type: 'checkbox', checked: ui.includeVoided });
-  voidToggle.addEventListener('change', () => { ui.includeVoided = voidToggle.checked; renderMain(); });
+  voidToggle.addEventListener('change', () => { ui.includeVoided = voidToggle.checked; ui.offset = 0; reloadList(); });
   const voidLabel = h('label', { class: 'toggle', id: 'void-toggle' }, voidToggle, '顯示已刪除');
   const exportBtn = h('button', {
     class: 'btn btn-sm export-btn', id: 'export-btn', onclick: exportExcel,
@@ -63,6 +74,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     ),
     statsEl,
     mainEl,
+    busyEl,
   );
 
   function setRange(from, to) {
@@ -73,38 +85,90 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     ui.popover = null;
     ui.draft = null;
     ui.selectedId = null;
+    ui.offset = 0;
     load();
   }
 
   async function load() {
     try {
-      const [txns, summary] = await Promise.all([
-        api.listTransactionsRange(ui.from, ui.to, true),
-        api.rangeSummary(ui.from, ui.to),
-      ]);
-      ui.txns = txns;
+      const [summary] = await Promise.all([api.rangeSummary(ui.from, ui.to), fetchList(true)]);
       ui.summary = summary;
-      if (ui.selectedId && !txns.some((t) => t.id === ui.selectedId)) ui.selectedId = null;
-      if (ui.selectedId) ui.audit = await api.auditLog(ui.selectedId);
       render();
     } catch (e) {
       toast(e.message, 'error');
     }
   }
 
-  // 匯出 Excel：桌面版會先跳出存檔視窗，取消時不顯示訊息
+  /** 目前的查詢條件 */
+  const query = (withFacets) => ({
+    from: ui.from, to: ui.to, includeVoided: ui.includeVoided, search: ui.search,
+    products: [...F.products], payments: [...F.payments], channels: [...F.channels],
+    offset: ui.offset, limit: PAGE_SIZE, withFacets,
+  });
+
+  /** 讀取目前這一頁；回傳 false 表示已有更新的查詢（結果不採用） */
+  async function fetchList(withFacets) {
+    const seq = ++ui.listSeq;
+    const page = await api.queryTransactions(query(withFacets));
+    if (seq !== ui.listSeq) return false;
+    // 刪除或篩選後頁數變少：退回最後一頁
+    if (!page.items.length && ui.offset > 0 && page.totalCount > 0) {
+      ui.offset = Math.floor((page.totalCount - 1) / PAGE_SIZE) * PAGE_SIZE;
+      return fetchList(withFacets);
+    }
+    ui.page = page;
+    if (page.facets) ui.facets = page.facets;
+    if (ui.selectedId && !page.items.some((t) => t.id === ui.selectedId)) ui.selectedId = null;
+    if (ui.selectedId) ui.audit = await api.auditLog(ui.selectedId);
+    return true;
+  }
+
+  /** 篩選、搜尋或換頁後重新讀取清單（日期區間與統計不變） */
+  async function reloadList() {
+    try {
+      if (await fetchList(false)) renderMain();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  // 匯出 Excel：先選存檔位置（取消時不顯示訊息），再產生檔案；資料多時需要數秒，期間顯示「匯出中」
   async function exportExcel() {
     if (exportBtn.disabled) return;
     exportBtn.disabled = true;
     try {
+      const target = await api.pickExportPath(ui.from, ui.to);
+      if (!target) return;
+      setExporting(true);
       const names = (list) => Object.fromEntries(list.map((x) => [x.code, x.label]));
       const path = await api.exportReport(ui.from, ui.to, { channels: names(CHANNELS), payments: names(PAYMENTS) });
-      if (path) toast(`已匯出：${path}`, 'ok', { ms: 6000 });
+      toast(`已匯出：${path}`, 'ok', { ms: 6000 });
     } catch (e) {
       toast(e.message, 'error');
     } finally {
+      setExporting(false);
       exportBtn.disabled = false;
     }
+  }
+
+  function setExporting(on) {
+    clearInterval(ui.exporting?.timer);
+    ui.exporting = null;
+    exportBtn.classList.toggle('busy', on);
+    exportBtn.replaceChildren(...(on ? [h('span', { class: 'spinner spinner-sm' }), '匯出中…'] : [icon('download', 18), '匯出 Excel']));
+    busyEl.hidden = !on;
+    if (!on) return;
+    const days = dayCount(ui.from, ui.to);
+    const text = h('div', { class: 'busy-sub' });
+    const started = Date.now();
+    const tick = () => {
+      const sec = Math.floor((Date.now() - started) / 1000);
+      text.textContent = `${days > 1 ? `共 ${days} 天的資料，` : ''}資料較多時需要數秒，請稍候${sec ? `（已 ${sec} 秒）` : ''}`;
+    };
+    tick();
+    ui.exporting = { timer: setInterval(tick, 1000) };
+    busyEl.replaceChildren(h('div', { class: 'busy-card', role: 'status', 'aria-live': 'polite' },
+      h('span', { class: 'spinner' }), h('div', {}, h('div', { class: 'busy-title' }, '正在匯出 Excel…'), text)));
   }
 
   async function selectTxn(id) {
@@ -198,7 +262,8 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
 
   function renderMain() {
     if (ui.tab === 'report') { mainEl.replaceChildren(renderReport(ui.summary)); return; }
-    const list = ui.txns.filter(matches);
+    const list = ui.page.items;
+    const narrowed = filtering() || ui.search;
 
     const rows = list.map((t) => h('tr', {
       class: [t.id === ui.selectedId ? 'selected' : '', t.status === 'voided' ? 'voided' : ''].join(' '),
@@ -220,12 +285,12 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
         h('thead', {}, h('tr', {}, h('th', {}, '序號'), h('th', {}, '品項'), h('th', { class: 'num' }, '件數'), h('th', { class: 'num' }, '金額'), h('th', {}, '狀態'))),
         h('tbody', {}, rows)),
       list.length ? null : h('div', { class: 'placeholder' },
-        ui.txns.length ? '沒有符合條件的交易' : ui.from === ui.to ? '這一天沒有交易' : '這段期間沒有交易'),
+        narrowed ? '沒有符合條件的交易' : ui.from === ui.to ? '這一天沒有交易' : '這段期間沒有交易'),
     );
     // 被篩選掉的交易不顯示明細，避免看到的明細不在左側清單中
     const t = list.find((x) => x.id === ui.selectedId);
     mainEl.replaceChildren(h('div', { class: 'hist' },
-      h('div', { class: 'hist-left' }, filterBar(), resultLine(list), listEl),
+      h('div', { class: 'hist-left' }, filterBar(), resultLine(), listEl, pager()),
       renderDetail(t)));
   }
 
@@ -236,16 +301,6 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
   /** 明細中所選品項的數量 */
   const hitQty = (l) => (F.products.has(l.productId) ? l.qty : 0) +
     l.components.reduce((s, c) => s + (F.products.has(c.productId) ? c.qty * l.qty : 0), 0);
-
-  function matches(t) {
-    if (!ui.includeVoided && t.status !== 'completed') return false;
-    if (F.payments.size && !F.payments.has(t.payment)) return false;
-    if (F.channels.size && !F.channels.has(t.channel)) return false;
-    if (F.products.size && !t.lines.some(hitLine)) return false;
-    const q = ui.search.toLowerCase();
-    if (q && ![t.txnNo, t.refNo, t.note || '', ...t.lines.map((l) => l.name)].some((s) => s.toLowerCase().includes(q))) return false;
-    return true;
-  }
 
   /** 品項欄：篩選品項時，符合的品項排在前面並標示 */
   function itemsCell(t) {
@@ -259,45 +314,52 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     return h('span', { class: 'items-text' }, parts);
   }
 
-  function resultLine(list) {
-    const done = list.filter((t) => t.status === 'completed');
-    const amount = done.reduce((s, t) => s + t.total, 0);
+  function resultLine() {
+    const { totalCount, amount, hitQty } = ui.page;
     const narrowed = filtering() || ui.search;
     const parts = [
-      narrowed ? `符合 ${list.length} 筆` : `共 ${list.length} 筆`,
+      narrowed ? `符合 ${money(totalCount)} 筆` : `共 ${money(totalCount)} 筆`,
       `金額 ${dollars(amount)}`,
-      F.products.size ? `所選品項共 ${money(done.reduce((s, t) => s + t.lines.reduce((a, l) => a + hitQty(l), 0), 0))} 個` : null,
+      F.products.size ? `所選品項共 ${money(hitQty)} 個` : null,
     ].filter(Boolean);
     return h('div', { class: 'hist-result' },
       h('span', {}, parts.join('　·　')),
       narrowed ? h('button', { class: 'link', id: 'clear-filters', onclick: clearFilters }, '清除篩選') : null);
   }
 
+  /** 分頁：超過一頁時顯示在清單下方 */
+  function pager() {
+    const total = ui.page.totalCount;
+    if (total <= PAGE_SIZE) return null;
+    const pages = Math.ceil(total / PAGE_SIZE);
+    const cur = Math.floor(ui.offset / PAGE_SIZE) + 1;
+    const go = (p) => { ui.offset = (Math.min(Math.max(p, 1), pages) - 1) * PAGE_SIZE; ui.selectedId = null; reloadList(); };
+    const first = ui.offset + 1;
+    const last = Math.min(ui.offset + PAGE_SIZE, total);
+    return h('div', { class: 'pager', id: 'pager' },
+      btn(icon('chevronsLeft', 18), 'btn-sm btn-icon', () => go(1), { title: '第一頁', 'aria-label': '第一頁', disabled: cur === 1 }),
+      btn([icon('chevronLeft', 18), '上一頁'], 'btn-sm', () => go(cur - 1), { disabled: cur === 1 }),
+      h('span', { class: 'pager-text' }, h('b', {}, `第 ${cur} / ${pages} 頁`), h('small', {}, `${money(first)}–${money(last)} 筆`)),
+      btn(['下一頁', icon('chevronRight', 18)], 'btn-sm', () => go(cur + 1), { disabled: cur === pages }),
+      btn(icon('chevronsRight', 18), 'btn-sm btn-icon', () => go(pages), { title: '最後一頁', 'aria-label': '最後一頁', disabled: cur === pages }));
+  }
+
   function clearFilters() {
     F.products.clear(); F.payments.clear(); F.channels.clear();
     ui.search = ''; searchInput.value = '';
     ui.popover = null;
-    renderMain();
+    ui.offset = 0;
+    reloadList();
   }
 
   function toggle(set, key) {
     if (set.has(key)) set.delete(key); else set.add(key);
-    renderMain();
+    ui.offset = 0;
+    reloadList();
   }
 
-  /** 查詢期間各品項的售出數量（不含已刪除的交易） */
-  function soldQty() {
-    const m = new Map();
-    const add = (id, n) => m.set(id, (m.get(id) || 0) + n);
-    for (const t of ui.txns) {
-      if (t.status !== 'completed') continue;
-      for (const l of t.lines) {
-        add(l.productId, l.qty);
-        for (const c of l.components) add(c.productId, c.qty * l.qty);
-      }
-    }
-    return m;
-  }
+  /** 查詢期間各品項的售出數量（不含已刪除的交易；由資料庫統計） */
+  const soldQty = () => new Map((ui.facets?.products || []).map((p) => [p.productId, p.qty]));
 
   /** 品項選項：依分類分組；停用的商品只在查詢期間有賣出或已選取時列出 */
   function productGroups(sold) {
@@ -310,16 +372,13 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     }));
     // 已從商品設定中刪除、但交易中仍有的品項
     const gone = new Map();
-    for (const t of ui.txns) for (const l of t.lines) if (!known.has(l.productId)) gone.set(l.productId, l.name);
+    for (const p of ui.facets?.products || []) if (!known.has(p.productId)) gone.set(p.productId, p.name);
     groups.push({ key: 'gone', name: '其他', items: [...gone].map(([id, name]) => ({ id, name })) });
     return groups.filter((g) => g.items.length);
   }
 
-  function countBy(key) {
-    const m = new Map();
-    for (const t of ui.txns) if (t.status === 'completed') m.set(t[key], (m.get(t[key]) || 0) + 1);
-    return m;
-  }
+  /** 查詢期間各付款／銷售方式的筆數（不含已刪除的交易） */
+  const countBy = (key) => new Map((ui.facets?.[key === 'payment' ? 'payments' : 'channels'] || []).map((c) => [c.code, c.count]));
 
   function filterBar() {
     const sold = soldQty();
@@ -357,7 +416,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
 
   const popFoot = (set, unit) => h('div', { class: 'pop-foot' },
     h('span', {}, set.size ? `已選 ${set.size} ${unit}` : '可複選；未選＝全部'),
-    set.size ? h('button', { class: 'link', onclick: () => { set.clear(); renderMain(); } }, '清除') : null,
+    set.size ? h('button', { class: 'link', onclick: () => { set.clear(); ui.offset = 0; reloadList(); } }, '清除') : null,
     h('div', { class: 'spacer' }),
     btn('完成', 'btn-primary btn-sm', closePopover));
 

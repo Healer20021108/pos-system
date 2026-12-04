@@ -237,6 +237,50 @@ const handlers = {
       .filter((t) => t.businessDate >= from && t.businessDate <= to && (includeVoided || t.status === 'completed'))
       .sort((a, b) => b.businessDate.localeCompare(a.businessDate) || b.seq - a.seq);
   },
+  /** 交易紀錄分頁查詢（與 Rust 端 Store::query_transactions 相同的規則） */
+  query_transactions: ({ query: q }) => {
+    checkRange(q.from, q.to);
+    const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
+    const offset = Math.max(q.offset ?? 0, 0);
+    const ids = new Set(q.products || []);
+    const hitQty = (l) => (ids.has(l.productId) ? l.qty : 0) +
+      l.components.reduce((s, c) => s + (ids.has(c.productId) ? c.qty * l.qty : 0), 0);
+    const search = (q.search || '').trim().toLowerCase();
+    const inRange = db.transactions.filter((t) => t.businessDate >= q.from && t.businessDate <= q.to);
+    const list = inRange
+      .filter((t) => q.includeVoided || t.status === 'completed')
+      .filter((t) => !q.payments?.length || q.payments.includes(t.payment))
+      .filter((t) => !q.channels?.length || q.channels.includes(t.channel))
+      .filter((t) => !ids.size || t.lines.some((l) => hitQty(l) > 0 || ids.has(l.productId)))
+      .filter((t) => !search || [t.txnNo, t.refNo, t.note || '', ...t.lines.map((l) => l.name)].some((x) => x.toLowerCase().includes(search)))
+      .sort((a, b) => b.businessDate.localeCompare(a.businessDate) || b.seq - a.seq);
+    const done = list.filter((t) => t.status === 'completed');
+    let facets = null;
+    if (q.withFacets) {
+      const products = new Map();
+      const add = (id, name, n) => { const x = products.get(id) || { productId: id, name, qty: 0 }; x.qty += n; products.set(id, x); };
+      const count = (key) => {
+        const m = new Map();
+        for (const t of inRange) if (t.status === 'completed') m.set(t[key], (m.get(t[key]) || 0) + 1);
+        return [...m].sort().map(([code, n]) => ({ code, count: n }));
+      };
+      for (const t of inRange) {
+        const n = t.status === 'completed' ? 1 : 0;
+        for (const l of t.lines) {
+          add(l.productId, l.name, l.qty * n);
+          for (const c of l.components) add(c.productId, c.name, c.qty * l.qty * n);
+        }
+      }
+      facets = { products: [...products.values()].sort((a, b) => a.productId - b.productId), payments: count('payment'), channels: count('channel') };
+    }
+    return {
+      items: clone(list.slice(offset, offset + limit)),
+      totalCount: list.length,
+      amount: done.reduce((s, t) => s + t.total, 0),
+      hitQty: ids.size ? done.reduce((s, t) => s + t.lines.reduce((a, l) => a + hitQty(l), 0), 0) : 0,
+      offset, limit, facets,
+    };
+  },
   update_transaction: ({ id, draft, reason }) => {
     if (!reason?.trim()) fail('請選擇或輸入原因');
     const t = getTxn(id);
@@ -268,6 +312,10 @@ const handlers = {
     return t;
   },
   audit_log: ({ id }) => db.audit.filter((a) => a.txnId === id),
+  pick_export_path: ({ from, to }) => {
+    checkRange(from, to);
+    throw '瀏覽器試用模式無法匯出 Excel，請使用桌面版';
+  },
   export_report: ({ from, to }) => {
     checkRange(from, to);
     throw '瀏覽器試用模式無法匯出 Excel，請使用桌面版';
@@ -318,7 +366,7 @@ const handlers = {
 export async function invoke(cmd, args) {
   const fn = handlers[cmd];
   if (!fn) throw `未知指令：${cmd}`;
-  const result = clone(fn(args || {}));
+  const result = clone(await fn(args || {}));
   save();
   return result;
 }

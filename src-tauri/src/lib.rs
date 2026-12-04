@@ -7,7 +7,7 @@ use chrono::Local;
 use pos_core::export::{self, ExportLabels};
 use pos_core::{
     AuditEntry, BoxRules, Catalog, Category, CategoryInput, DailySummary, OrderDraft, Product,
-    ProductInput, Settings, Store, Transaction,
+    ProductInput, Settings, Store, Transaction, TxnPage, TxnQuery,
 };
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -19,6 +19,8 @@ const KEEP_BACKUPS: usize = 30;
 struct AppState {
     store: Mutex<Store>,
     data_dir: PathBuf,
+    /// 使用者在存檔視窗選好的匯出位置（只在 Rust 端保存，畫面無法指定任意路徑）
+    export_path: Mutex<Option<PathBuf>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -108,6 +110,12 @@ fn list_transactions_range(
     })
 }
 
+/// 交易紀錄的分頁查詢（篩選、搜尋在資料庫中完成，只回傳一頁）。
+#[tauri::command]
+async fn query_transactions(state: State<'_, AppState>, query: TxnQuery) -> CmdResult<TxnPage> {
+    with_store(&state, |s| s.query_transactions(&query))
+}
+
 #[tauri::command]
 fn update_transaction(
     state: State<'_, AppState>,
@@ -146,22 +154,18 @@ fn summary_range(state: State<'_, AppState>, from: String, to: String) -> CmdRes
 /// 把期間報表匯出成 Excel：先產生檔案內容，再讓使用者選擇存檔位置。
 /// 回傳存檔路徑；使用者取消時回傳 `None`。
 ///
-/// 存檔對話框會等待使用者操作，因此用 async 指令（不在主執行緒上執行）。
+/// 匯出第一步：開啟存檔視窗選擇位置。存檔視窗會等待使用者操作，因此用 async 指令（不在主執行緒上執行）。
+/// 回傳選好的檔名（取消時為 None）；實際路徑留在 Rust 端，第二步 [`export_report`] 才寫檔。
 #[tauri::command]
-async fn export_report(
+async fn pick_export_path(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     from: String,
     to: String,
-    labels: ExportLabels,
 ) -> CmdResult<Option<String>> {
-    let (bytes, name) = with_store(&state, |s| {
-        let bytes = export::export_report(s, &from, &to, &labels, now())?;
-        Ok((
-            bytes,
-            export::file_name(&s.settings()?.store_name, &from, &to),
-        ))
+    let name = with_store(&state, |s| {
+        Ok(export::file_name(&s.settings()?.store_name, &from, &to))
     })?;
     let mut dialog = app
         .dialog()
@@ -186,9 +190,33 @@ async fn export_report(
     {
         path.as_mut_os_string().push(".xlsx");
     }
+    let shown = path.to_string_lossy().to_string();
+    *state.export_path.lock().map_err(|e| e.to_string())? = Some(path);
+    Ok(Some(shown))
+}
+
+/// 匯出第二步：產生報表並寫到第一步選好的位置。資料多時需要數秒，畫面會顯示「匯出中」。
+/// 只在讀取資料時鎖住資料庫，產生 Excel 檔的時間不影響其他操作。
+#[tauri::command]
+async fn export_report(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+    labels: ExportLabels,
+) -> CmdResult<String> {
+    let path = state
+        .export_path
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take()
+        .ok_or_else(|| "請先選擇存檔位置".to_string())?;
+    let report = with_store(&state, |s| {
+        export::build_report(s, &from, &to, &labels, now())
+    })?;
+    let bytes = export::write_xlsx(&report).map_err(|e| e.to_string())?;
     std::fs::write(&path, bytes)
         .map_err(|e| format!("無法儲存檔案：{e}。如果檔案正在 Excel 中開啟，請先關閉後再匯出"))?;
-    Ok(Some(path.to_string_lossy().to_string()))
+    Ok(path.to_string_lossy().to_string())
 }
 
 /// 每天第一次開啟時備份資料庫，並只保留最近 `KEEP_BACKUPS` 份。
@@ -228,6 +256,7 @@ pub fn run() {
             app.manage(AppState {
                 store: Mutex::new(store),
                 data_dir,
+                export_path: Mutex::new(None),
             });
             Ok(())
         })
@@ -240,12 +269,14 @@ pub fn run() {
             checkout,
             list_transactions,
             list_transactions_range,
+            query_transactions,
             update_transaction,
             void_transaction,
             restore_transaction,
             audit_log,
             daily_summary,
             summary_range,
+            pick_export_path,
             export_report,
         ])
         .run(tauri::generate_context!())

@@ -22,6 +22,8 @@ const PATHS = {
   chevronRight: ['M9 6l6 6-6 6'],
   chevronLeft: ['M15 6l-6 6 6 6'],
   chevronDown: ['M6 9l6 6 6-6'],
+  chevronsLeft: ['M12 6l-6 6 6 6', 'M18 6l-6 6 6 6'],
+  chevronsRight: ['M6 6l6 6-6 6', 'M12 6l6 6-6 6'],
   filter: ['M4 5h16l-6 7.5V19l-4-2v-4.5z'],
   download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
   hash: ['M10 4 8 20', 'M16 4l-2 16', 'M5 9h15', 'M4 15h15'],

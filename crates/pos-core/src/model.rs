@@ -416,3 +416,77 @@ pub struct DailySummary {
     pub by_payment: Vec<SummaryBucket>,
     pub products: Vec<ProductSales>,
 }
+
+/// 交易查詢條件（交易紀錄的分頁清單）。篩選條件同一類為「任一符合」，不同類之間為「同時符合」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TxnQuery {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub include_voided: bool,
+    /// 搜尋序號／品名／單號／備註（不分大小寫）。
+    #[serde(default)]
+    pub search: String,
+    /// 含任一所選品項（組合商品的內容也算）。
+    #[serde(default)]
+    pub products: Vec<i64>,
+    #[serde(default)]
+    pub payments: Vec<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    /// 從第幾筆開始（0 起算）。
+    #[serde(default)]
+    pub offset: i64,
+    /// 每頁筆數（1～500）。
+    #[serde(default = "default_page_size")]
+    pub limit: i64,
+    /// 是否一併回傳篩選選單用的統計（換日期區間時才需要）。
+    #[serde(default)]
+    pub with_facets: bool,
+}
+
+fn default_page_size() -> i64 {
+    100
+}
+
+/// 一頁交易，加上全部符合條件的筆數與金額。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TxnPage {
+    pub items: Vec<Transaction>,
+    /// 符合條件的筆數（含已刪除，若有勾選顯示已刪除）。
+    pub total_count: i64,
+    /// 符合條件且未刪除的交易金額合計。
+    pub amount: i64,
+    /// 符合條件且未刪除的交易中，所選品項的數量合計。
+    pub hit_qty: i64,
+    pub offset: i64,
+    pub limit: i64,
+    pub facets: Option<TxnFacets>,
+}
+
+/// 查詢期間的統計（不受篩選條件影響），供篩選選單顯示數量。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TxnFacets {
+    /// 期間內出現過的品項；數量只計未刪除的交易。
+    pub products: Vec<FacetItem>,
+    pub payments: Vec<FacetCount>,
+    pub channels: Vec<FacetCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FacetItem {
+    pub product_id: i64,
+    pub name: String,
+    pub qty: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FacetCount {
+    pub code: String,
+    pub count: i64,
+}
