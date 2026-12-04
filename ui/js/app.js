@@ -1,4 +1,4 @@
-// 主畫面：點單區（左）、訂單（右：明細、金額、數字鍵、結帳）。
+// 主畫面：訂單（左：明細、金額、數字鍵、結帳）、點單區（右）。
 
 import { h, money, dollars, componentsText, weekday, todayStr, tint } from './util.js';
 import { api, isDemo } from './api.js';
@@ -234,7 +234,7 @@ function renderCatalog() {
       style: { '--c': color, '--c-bg': tint(color, 0.07), '--c-deco': tint(color, 0.13), '--c-press': tint(color, 0.15) },
       onclick: () => onProduct(p),
     },
-      h('span', { class: 'prod-name' }, p.name),
+      h('span', { class: 'prod-name' }, nameWithBreak(p.name)),
       tag ? h('span', { class: 'prod-tag' }, tag) : null,
       n ? h('span', { class: 'prod-count' }, n) : null,
     );
@@ -242,6 +242,13 @@ function renderCatalog() {
   $('products').replaceChildren(...(prods.length
     ? groups.flatMap((g) => [...(g.name ? [h('div', { class: 'prod-group' }, g.name)] : []), ...g.items.map(button)])
     : [h('div', { class: 'products-empty' }, cats.length ? '此分類沒有商品，可到「設定」新增' : '尚未建立分類，請到「設定」新增')]));
+}
+
+// 品名只在品類字尾前換行（「繽紛巧克力／甜甜圈」），避免從字中間斷開
+const NAME_SUFFIXES = ['甜甜圈', '夾心貝', '蛋糕', '冰沙'];
+function nameWithBreak(name) {
+  const suffix = NAME_SUFFIXES.find((x) => name.length > x.length && name.endsWith(x));
+  return suffix ? [name.slice(0, -suffix.length), h('wbr'), suffix] : name;
 }
 
 function renderNumpad() {
