@@ -457,6 +457,8 @@ select.input { padding: 0 8px; }
   margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius);
 }
 .stepper.dim .step-value { color: var(--faint); }
+.stepper.over { border-color: var(--danger); background: var(--danger-soft); }
+.stepper.over .step-value { color: var(--danger); }
 .stepper-label { display: flex; flex-direction: column; font-size: 16px; font-weight: 600; }
 .stepper-label small { font-size: 12px; font-weight: 400; color: var(--muted); }
 .step-btn {

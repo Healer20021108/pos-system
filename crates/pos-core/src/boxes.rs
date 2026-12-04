@@ -126,6 +126,12 @@ pub fn plan(
         .collect();
     let requested_three = (three_boxes.max(0) as usize).saturating_mul(3);
 
+    // 三入盒不論自動或指定，都不可超過可裝盒的顆數（避免按錯多收包材費）
+    if requested_three > n {
+        return Err(PosError::invalid(format!(
+            "三入盒 {three_boxes} 盒需要 {requested_three} 顆，目前只有 {n} 顆可裝盒，請減少三入盒"
+        )));
+    }
     if manual {
         let need: usize = types
             .iter()

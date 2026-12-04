@@ -69,8 +69,8 @@ export function openPackingDialog() {
     m.close(true);
   }
 
-  const stepper = (label, sub, value, onMinus, onPlus, { dim = false } = {}) =>
-    h('div', { class: `stepper ${dim ? 'dim' : ''}` },
+  const stepper = (label, sub, value, onMinus, onPlus, { dim = false, over = false } = {}) =>
+    h('div', { class: `stepper ${dim ? 'dim' : ''} ${over ? 'over' : ''}` },
       h('div', { class: 'stepper-label' }, label, sub ? h('small', {}, sub) : null),
       h('button', { class: 'step-btn', onclick: onMinus, disabled: value <= 0, 'aria-label': `${label} 減一` }, '－'),
       h('b', { class: 'step-value' }, value),
@@ -91,6 +91,9 @@ export function openPackingDialog() {
           b.discount > 0 ? h('small', { class: 'pv-save' }, `省 ${money(b.discount)}`) : h('small', {}, '以散裝價計'))),
     )) : [];
     const diff = r.p && auto ? r.p.charged - auto.charged : 0;
+    // 超過顆數時標出是哪個盒數按錯：三入盒超過就標三入盒，否則標有指定數量的盒子
+    const threeOver = ui.three * 3 > units.length;
+    const sizeOver = !!r.error && !threeOver;
 
     content.replaceChildren(h('div', { class: 'packing' },
       h('div', {},
@@ -109,10 +112,10 @@ export function openPackingDialog() {
             const rule = rules.boxes.find((b) => b.size === size);
             const v = ui.counts.find((x) => x.size === size)?.count || 0;
             return stepper(`${size} 入盒`, `綜合 ${dollars(rule.price)}・全原味 ${dollars(rule.plainPrice)}`, v,
-              () => setCount(size, -1), () => setCount(size, 1), { dim: ui.mode === 'auto' });
+              () => setCount(size, -1), () => setCount(size, 1), { dim: ui.mode === 'auto', over: sizeOver && v > 0 });
           }),
           stepper('三入盒', threeProduct ? `原價計，每盒加收 ${dollars(threeProduct.price)}（包材）` : '尚未設定三入盒商品',
-            ui.three, () => setThree(-1), () => setThree(1)),
+            ui.three, () => setThree(-1), () => setThree(1), { over: threeOver }),
         ),
       ),
       h('div', { class: 'pv' },

@@ -59,6 +59,10 @@ export function plan(units, rules, packing, threeBoxes = 0) {
     .filter((c) => c.size === t.size).reduce((s, c) => s + Math.max(0, c.count), 0));
   const requestedThree = Math.max(0, threeBoxes) * 3;
 
+  // 三入盒不論自動或指定，都不可超過可裝盒的顆數（避免按錯多收包材費）
+  if (requestedThree > n) {
+    throw new BoxError(`三入盒 ${threeBoxes} 盒需要 ${requestedThree} 顆，目前只有 ${n} 顆可裝盒，請減少三入盒`);
+  }
   if (manual) {
     const need = types.reduce((s, t, i) => s + t.size * wanted[i], 0) + requestedThree;
     if (need > n) throw new BoxError(`裝盒設定需要 ${need} 顆，目前只有 ${n} 顆可裝盒，請調整盒數或改回自動`);
