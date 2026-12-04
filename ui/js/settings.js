@@ -2,6 +2,7 @@
 
 import { h, dollars } from './util.js';
 import { priceRange } from './variant.js';
+import { icon } from './icons.js';
 import { openModal, btn, confirmDialog, toast } from './ui.js';
 import { api, isDemo } from './api.js';
 import { COLORS } from './config.js';
@@ -66,7 +67,7 @@ export function openSettings({ reload }) {
       isPlain: false, group: '', variants: [],
     }));
     return h('div', { class: 'settings' },
-      h('div', { class: 'settings-list' }, h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingRight: '10px' } }, filter, addBtn), table),
+      h('div', { class: 'settings-list' }, h('div', { class: 'list-head' }, filter, addBtn), table),
       h('div', { class: 'settings-form' }, ui.sel ? productForm(ui.sel) : h('div', { class: 'placeholder' }, '點選左側商品進行修改，或按「新增商品」')),
     );
   }
@@ -316,7 +317,7 @@ export function openSettings({ reload }) {
   });
   // 關閉按鈕也要檢查未儲存的修改
   const x = m.el.querySelector('.modal-x');
-  x.replaceWith(h('button', { class: 'modal-x', 'aria-label': '關閉', onclick: async () => { if (await guard()) m.close(); } }, '✕'));
+  x.replaceWith(h('button', { class: 'modal-x', 'aria-label': '關閉', onclick: async () => { if (await guard()) m.close(); } }, icon('x')));
   render();
   return m.promise;
 }

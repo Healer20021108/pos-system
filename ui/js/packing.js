@@ -84,7 +84,7 @@ export function openPackingDialog() {
     err.textContent = r.error || '';
 
     const boxRows = r.p ? r.p.boxes.map((b) => h('div', { class: 'pv-row' },
-      h('div', {}, h('b', {}, `📦 ${boxLabel(b)}`),
+      h('div', {}, h('b', {}, boxLabel(b)),
         h('small', {}, b.items.length ? componentsText(b.items) : '（無品項）')),
       h('div', { class: 'pv-num' },
         b.kind === 'three' ? dollars(b.price) : h('span', {}, dollars(b.price),

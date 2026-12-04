@@ -5,6 +5,7 @@ import { openModal, btn, reasonDialog, confirmDialog, toast } from './ui.js';
 import { api } from './api.js';
 import { CHANNELS, PAYMENTS, VOID_REASONS, label } from './config.js';
 import { boxLabel, boxKeyLabel } from './boxes.js';
+import { icon } from './icons.js';
 
 const ACTION_TEXT = { create: '建立', update: '修改', void: '刪除', restore: '還原' };
 
@@ -43,9 +44,9 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
     h('div', { class: 'hist-toolbar' },
       tabsEl,
       h('div', { class: 'date-box' },
-        btn('◀', 'btn-sm', () => setDate(shiftDate(ui.date, -1)), { title: '前一天' }),
+        btn(icon('chevronLeft', 18), 'btn-sm btn-icon', () => setDate(shiftDate(ui.date, -1)), { title: '前一天', 'aria-label': '前一天' }),
         dateInput,
-        btn('▶', 'btn-sm', () => setDate(shiftDate(ui.date, 1)), { title: '後一天' }),
+        btn(icon('chevronRight', 18), 'btn-sm btn-icon', () => setDate(shiftDate(ui.date, 1)), { title: '後一天', 'aria-label': '後一天' }),
         btn('今天', 'btn-sm', () => setDate(todayStr())),
       ),
       h('label', { class: 'toggle', id: 'void-toggle' }, voidToggle, '顯示已刪除'),
@@ -180,7 +181,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       h('div', { class: 'detail-foot' },
         voided
           ? btn('還原交易', 'btn-blue', () => restore(t))
-          : [btn('✎ 修改', 'btn-warn', () => edit(t)), btn('刪除交易', 'btn-danger', () => voidTxn(t))],
+          : [btn('修改', 'btn-primary', () => edit(t)), btn('刪除交易', 'btn-danger-soft', () => voidTxn(t))],
       ),
     );
   }
@@ -250,7 +251,7 @@ function boxesTable(t) {
       h('th', {}, t.packing?.mode === 'manual' ? '盒裝（指定盒數）' : '盒裝（自動最優惠）'),
       h('th', { class: 'num' }, '盒價'), h('th', { class: 'num' }, '優惠'))),
     h('tbody', {}, t.boxes.map((b) => h('tr', {},
-      h('td', {}, `📦 ${boxLabel(b)}`, h('span', { class: 'items-sum' }, componentsText(b.items))),
+      h('td', {}, boxLabel(b), h('span', { class: 'items-sum' }, componentsText(b.items))),
       h('td', { class: 'num' }, money(b.price)),
       h('td', { class: 'num', style: { color: 'var(--danger)' } }, b.discount ? `-${money(b.discount)}` : ''),
     ))),

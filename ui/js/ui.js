@@ -1,6 +1,7 @@
 // 共用對話框與提示訊息。所有對話框都支援：Esc 關閉、Enter 執行主要動作。
 
 import { h } from './util.js';
+import { icon } from './icons.js';
 
 const stack = [];
 
@@ -18,7 +19,7 @@ export function openModal({ title, body, actions = [], size = '', closable = tru
   const box = h('div', { class: `modal ${size}`, role: 'dialog', 'aria-modal': 'true' },
     h('div', { class: 'modal-head' },
       h('div', { class: 'modal-title' }, title),
-      closable ? h('button', { class: 'modal-x', 'aria-label': '關閉', onclick: () => close(undefined) }, '✕') : null,
+      closable ? h('button', { class: 'modal-x', 'aria-label': '關閉', onclick: () => close(undefined) }, icon('x')) : null,
     ),
     bodyEl,
     foot,
@@ -150,7 +151,7 @@ export function numberDialog({ title, hint = '', initial = '', min = 0, max = 99
       hint ? h('div', { class: 'muted', style: { marginBottom: '8px' } }, hint) : null,
       display, err,
       h('div', { class: 'mini-pad' }, keys.map((k) =>
-        h('button', { onclick: () => press(k) }, k === 'back' ? '⌫' : k === 'clear' ? 'C' : k))),
+        h('button', { onclick: () => press(k) }, k === 'back' ? icon('backspace', 22) : k === 'clear' ? 'C' : k))),
     ],
     actions: [btn('取消', '', () => m.close(null)), btn('確定', 'btn-primary', submit)],
     onEnter: submit,

@@ -1,7 +1,8 @@
 // 折扣對話框：可對「選取品項」或「整筆交易」打折或折讓金額。
 
-import { h, money } from './util.js';
+import { h, money, dollars } from './util.js';
 import { openModal, btn } from './ui.js';
+import { icon } from './icons.js';
 import { computeLine, discountAmount, discountLabel, parseRate } from './calc.js';
 import { state, selectedLine, setLineDiscount, setOrderDiscount, currentCart, pricingContext } from './store.js';
 
@@ -109,15 +110,15 @@ export function openDiscountDialog() {
         h('div', {},
           h('div', { class: 'big-value' }, ui.raw ? (ui.kind === 'rate' ? `${ui.raw} 折` : `${ui.raw} 元`) : '—'),
           h('div', { class: 'error-text' }, err),
-          h('div', { style: { fontSize: '16px', lineHeight: '1.9' } },
-            h('div', {}, '原價：', h('b', {}, money(b))),
-            h('div', { style: { color: 'var(--danger)' } }, '折扣：', h('b', {}, `-${money(amt)}`)),
-            h('div', {}, '折後：', h('b', { style: { fontSize: '22px' } }, money(b - amt))),
+          h('div', { class: 'calc-rows' },
+            h('div', {}, h('span', {}, '原價'), h('span', {}, dollars(b))),
+            h('div', { class: amt ? 'neg' : '' }, h('span', {}, '折扣'), h('span', {}, amt ? `−${dollars(amt)}` : '—')),
+            h('div', { class: 'calc-total' }, h('span', {}, '折後'), h('b', {}, dollars(b - amt))),
           ),
         ),
         h('div', { class: 'mini-pad' },
           ['7', '8', '9', '4', '5', '6', '1', '2', '3', 'clear', '0', 'back'].map((k) =>
-            h('button', { onclick: () => press(k) }, k === 'back' ? '⌫' : k === 'clear' ? 'C' : k))),
+            h('button', { onclick: () => press(k) }, k === 'back' ? icon('backspace', 22) : k === 'clear' ? 'C' : k))),
       ),
     );
   }

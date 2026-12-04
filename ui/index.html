@@ -8,103 +8,88 @@
 </head>
 <body>
   <div id="app">
-    <!-- 頂端資訊列 -->
+    <!-- 頂端列 -->
     <header class="topbar">
       <div class="brand">
-        <span class="brand-logo">POS</span>
-        <span id="store-name">—</span>
-        <span class="topbar-meta">機號 <b id="pos-no">—</b></span>
-        <span class="topbar-meta">收銀員 <b id="cashier">—</b></span>
-        <span id="demo-badge" class="demo-badge" hidden>瀏覽器試用模式</span>
+        <span class="brand-mark">POS</span>
+        <div class="brand-text">
+          <b id="store-name">—</b>
+          <span class="brand-meta">機號 <span id="pos-no">—</span> · <span id="cashier">—</span></span>
+        </div>
+        <span id="demo-badge" class="pill pill-warn" hidden>瀏覽器試用模式</span>
       </div>
       <div class="topbar-right">
+        <div class="status">
+          <span id="status-today"></span>
+          <span id="status-last"></span>
+        </div>
         <span id="clock" class="clock">—</span>
-        <button class="top-btn" id="btn-report">日報表</button>
-        <button class="top-btn" id="btn-settings">商品／系統設定</button>
+        <nav class="topnav">
+          <button class="ghost" id="fn-history" title="交易紀錄（F2）"><i data-icon="receipt"></i>交易紀錄</button>
+          <button class="ghost" id="btn-report"><i data-icon="chart"></i>日報表</button>
+          <button class="ghost" id="btn-settings"><i data-icon="settings"></i>設定</button>
+        </nav>
       </div>
     </header>
 
-    <!-- 修改交易時顯示 -->
-    <div id="edit-banner" class="edit-banner" hidden>
-      <span>✎ 正在修改交易 <b id="edit-txn-no"></b>（原應收 <b id="edit-orig-total"></b>）— 調整完成後按「儲存修改」</span>
-      <button class="banner-btn" id="btn-cancel-edit">取消修改</button>
-    </div>
-
     <main class="workspace">
-      <!-- 左側：交易內容 + 功能鍵 + 數字鍵 -->
-      <section class="left">
-        <div class="cart">
-          <div class="cart-head">
-            <span class="cart-title">目前交易</span>
-            <div class="channels" id="channels" role="radiogroup" aria-label="銷售方式"></div>
-          </div>
-          <div class="cart-table-wrap" id="cart-wrap">
-            <table class="cart-table">
-              <colgroup>
-                <col class="c-no"><col class="c-name"><col class="c-qty"><col class="c-price"><col class="c-disc"><col class="c-sub">
-              </colgroup>
-              <thead>
-                <tr><th>#</th><th>品名</th><th>數量</th><th>單價</th><th>折扣</th><th>小計</th></tr>
-              </thead>
-              <tbody id="cart-body"></tbody>
-            </table>
-            <div class="cart-empty" id="cart-empty">
-              <div class="cart-empty-icon">🛒</div>
-              <div>點選右側商品開始點單</div>
-              <div class="hint">甜甜圈一顆一顆點即可，系統會自動套用最優惠的盒裝價格</div>
-            </div>
-          </div>
-          <div class="box-hint" id="box-hint" hidden></div>
-          <div class="cart-tools">
-            <button class="tool" id="btn-prev" title="上一項（↑）">▲ 上一項</button>
-            <button class="tool" id="btn-next" title="下一項（↓）">▼ 下一項</button>
-            <button class="tool tool-qty" id="btn-minus" title="數量 −1（−）">－</button>
-            <button class="tool tool-qty" id="btn-plus" title="數量 +1（+）">＋</button>
-            <button class="packing-tag" id="packing-tag" hidden></button>
-            <div class="order-discount" id="order-discount-tag" hidden></div>
-          </div>
-          <div class="totals">
-            <div class="totals-cell"><span>件數</span><b id="t-qty">0</b></div>
-            <div class="totals-cell"><span>原價</span><b id="t-sub">0</b></div>
-            <div class="totals-cell discount"><span>折扣</span><b id="t-disc">0</b></div>
-            <div class="totals-cell grand"><span>應收</span><b id="t-total">$0</b></div>
-          </div>
-        </div>
-
-        <div class="controls">
-          <div class="fn-keys">
-            <button class="fn" id="fn-history"><span class="fn-icon">🔍</span>交易查詢</button>
-            <button class="fn" id="fn-remove"><span class="fn-icon">✕</span>移除品項</button>
-            <button class="fn danger" id="fn-clear"><span class="fn-icon">🗑</span>清除交易</button>
-            <button class="fn" id="fn-discount"><span class="fn-icon">％</span>折扣</button>
-            <button class="fn" id="fn-comp"><span class="fn-icon">🎁</span>招待</button>
-            <button class="fn" id="fn-box" title="自動盒裝優惠；客人要求特定裝法時調整盒數"><span class="fn-icon">📦</span>裝盒</button>
-            <button class="fn checkout" id="fn-checkout"><span id="checkout-label">結帳</span><small id="checkout-sub">Enter</small></button>
-          </div>
-          <div class="numpad">
-            <div class="num-display" id="num-display">
-              <span class="num-hint" id="num-hint">輸入數量</span>
-              <span class="num-value" id="num-value"></span>
-            </div>
-            <div class="num-keys" id="num-keys">
-              <button class="nk" data-k="7">7</button><button class="nk" data-k="8">8</button><button class="nk" data-k="9">9</button><button class="nk nk-op" data-k="back" title="倒退（Backspace）">⌫</button>
-              <button class="nk" data-k="4">4</button><button class="nk" data-k="5">5</button><button class="nk" data-k="6">6</button><button class="nk nk-op nk-clear" data-k="clear" title="清除（Esc）">C</button>
-              <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button><button class="nk nk-op nk-qty" data-k="qty" title="把數字設為選取品項的數量（*）">數量</button>
-              <button class="nk nk-zero" data-k="0">0</button><button class="nk" data-k="00">00</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 右側：點單區 -->
-      <section class="right">
+      <!-- 點單區 -->
+      <section class="catalog">
         <nav class="categories" id="categories" aria-label="分類"></nav>
         <div class="products" id="products"></div>
-        <footer class="statusbar">
-          <span id="status-last">尚未結帳</span>
-          <span id="status-today"></span>
-        </footer>
       </section>
+
+      <!-- 訂單 -->
+      <aside class="order">
+        <div id="edit-banner" class="edit-banner" hidden>
+          <i data-icon="pencil" data-size="18"></i>
+          <span>修改交易 <b id="edit-txn-no"></b>（原應收 <b id="edit-orig-total"></b>）</span>
+          <button class="link" id="btn-cancel-edit">取消修改</button>
+        </div>
+        <div class="order-head">
+          <div class="segmented" id="channels" role="radiogroup" aria-label="銷售方式"></div>
+        </div>
+
+        <div class="order-lines" id="cart-wrap">
+          <div class="lines" id="cart-body"></div>
+          <div class="cart-empty" id="cart-empty">
+            <i data-icon="bag" data-size="36"></i>
+            <div class="cart-empty-title">點選商品開始點單</div>
+            <div class="cart-empty-hint">甜甜圈一顆一顆點即可，系統會自動套用最優惠的盒裝價格</div>
+          </div>
+        </div>
+
+        <div class="box-hint" id="box-hint" hidden></div>
+
+        <div class="summary">
+          <div class="sum-row" id="sum-sub" hidden><span>小計</span><span id="t-sub">$0</span></div>
+          <div id="sum-discounts"></div>
+          <button class="sum-row packing-tag" id="packing-tag" hidden></button>
+          <div class="sum-total"><span>應收<small id="t-qty"></small></span><b id="t-total">$0</b></div>
+        </div>
+
+        <div class="keypad">
+          <div class="num-display" id="num-display">
+            <span class="num-hint" id="num-hint"></span>
+            <span class="num-value" id="num-value"></span>
+          </div>
+          <div class="num-keys" id="num-keys">
+            <button class="nk" data-k="7">7</button><button class="nk" data-k="8">8</button><button class="nk" data-k="9">9</button><button class="nk nk-fn" data-k="back" title="倒退（Backspace）" aria-label="倒退"><i data-icon="backspace"></i></button>
+            <button class="nk" data-k="4">4</button><button class="nk" data-k="5">5</button><button class="nk" data-k="6">6</button><button class="nk nk-fn" data-k="clear" title="清除（Esc）">C</button>
+            <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button><button class="nk nk-fn nk-text" data-k="qty" title="把數字設為選取品項的數量（*）">數量</button>
+            <button class="nk nk-zero" data-k="0">0</button><button class="nk" data-k="00">00</button><button class="nk nk-fn nk-text" id="fn-discount" title="輸入折數後按＝選取品項打折（/）">折扣</button>
+          </div>
+        </div>
+
+        <div class="order-actions">
+          <button class="btn-quiet" id="fn-clear" title="清除目前交易"><i data-icon="trash"></i><span>清除</span></button>
+          <button class="btn-quiet" id="fn-box" title="自動盒裝優惠；客人要求特定裝法時調整盒數"><i data-icon="box"></i><span>裝盒</span></button>
+          <button class="btn-checkout" id="fn-checkout">
+            <span id="checkout-label">結帳</span>
+            <span class="checkout-amount" id="checkout-amount"></span>
+          </button>
+        </div>
+      </aside>
     </main>
   </div>
 
