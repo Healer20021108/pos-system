@@ -98,43 +98,6 @@ export function computeCart(lines, orderDiscountSpec, { packing = AUTO_PACKING, 
   };
 }
 
-/**
- * 湊盒提示：再加 1～2 顆就能湊成一盒、比單買便宜時回傳提示。
- * @returns {{ qty, plain, unitPrice, extra, saving, size, kind } | null}
- */
-export function boxHint(c, ctx, packing) {
-  if (!ctx || packing?.mode === 'manual' || !c.boxPlan || !c.units.length) return null;
-  const options = [{ plain: false, price: ctx.rules.tierPrice }];
-  if (ctx.plainPrice != null) options.push({ plain: true, price: ctx.plainPrice });
-  const count = (p) => {
-    const m = new Map();
-    for (const b of p.boxes) if (b.kind !== 'three') m.set(`${b.size}-${b.kind}`, (m.get(`${b.size}-${b.kind}`) || 0) + 1);
-    return m;
-  };
-  const before = count(c.boxPlan);
-  for (const qty of [1, 2]) {
-    let best = null;
-    for (const o of options) {
-      const extra = Array.from({ length: qty }, () => ({ productId: -1, name: '', price: o.price, plain: o.plain }));
-      const p = plan([...c.units, ...extra], ctx.rules, AUTO_PACKING, c.threeBoxes);
-      const added = p.charged - c.boxPlan.charged;
-      const saving = qty * o.price - added;
-      if (saving <= 0 || (best && saving <= best.saving)) continue;
-      // 找出多出來的盒子（取最大的）
-      let box = null;
-      for (const [key, n] of count(p)) {
-        if (n > (before.get(key) || 0)) {
-          const [size, kind] = key.split('-');
-          if (!box || Number(size) > box.size) box = { size: Number(size), kind };
-        }
-      }
-      if (box) best = { qty, plain: o.plain, unitPrice: o.price, extra: added, saving, ...box };
-    }
-    if (best) return best;
-  }
-  return null;
-}
-
 /** 轉成送往 Rust 的 OrderDraft（c 為 computeCart 的結果） */
 export function toDraft(c, packing, meta) {
   return {

@@ -1,6 +1,6 @@
 /* ───────── 設計基礎 ─────────
    現代極簡：暖灰底、白色面板、近黑色為主要動作色。
-   商品按鍵用分類顏色的淡色當底色；橘色只用在「數字輸入」與「湊盒提示」。 */
+   商品按鍵用分類顏色的淡色當底色；橘色只用在「數字輸入」。 */
 :root {
   --font: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", -apple-system, BlinkMacSystemFont,
     "PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", system-ui, sans-serif;
@@ -201,20 +201,28 @@ button:disabled { cursor: not-allowed; }
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px);
   mask-image: linear-gradient(to bottom, transparent, #000 20px);
 }
-.line { padding: 10px 12px; border-radius: var(--radius); cursor: pointer; }
+.line { padding: 8px 12px; border-radius: var(--radius); cursor: pointer; }
 .line + .line { margin-top: 2px; }
 .line:active:not(.selected) { background: var(--surface-2); }
 .line.selected { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
 .line.flash { animation: flash .7s ease-out; }
 @keyframes flash { from { background: var(--accent-soft); } }
-.line-row { display: flex; align-items: flex-start; gap: 12px; }
-.line-main { flex: 1; min-width: 0; }
-.line-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 18px; font-weight: 600; line-height: 1.35; }
-.line-meta { margin-top: 2px; font-size: 14px; color: var(--muted); line-height: 1.4; font-variant-numeric: tabular-nums; }
-.line-amt { display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.line-amt b { font-size: 18px; font-weight: 600; }
-.line-amt s { font-size: 13px; color: var(--faint); }
-.line-amt.save { color: var(--ok); font-size: 18px; font-weight: 600; }
+/* 一個品項一行：品名（太長時以…省略）、標籤、數量 × 單價、金額 */
+.line-row, .box-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.line-name {
+  flex: 0 1 auto; min-width: 0; font-size: 18px; font-weight: 600; line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.line-row > .tag { flex-shrink: 0; }
+.line-qty {
+  margin-left: auto; padding-left: 4px; flex-shrink: 0;
+  font-size: 14px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.line-amt {
+  flex-shrink: 0; min-width: 52px; text-align: right;
+  font-size: 18px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.line-amt.save { color: var(--ok); }
 .tag {
   display: inline-block; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 99px;
   background: var(--surface-3); color: var(--text-2); white-space: nowrap;
@@ -224,13 +232,14 @@ button:disabled { cursor: not-allowed; }
 
 .spacer { flex: 1; }
 
-.box-group { margin: 8px 2px 4px; padding: 2px 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius); }
-.box-line { display: flex; align-items: flex-start; gap: 10px; padding: 9px 2px; cursor: pointer; }
+.box-group { margin: 6px 2px 4px; padding: 0 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius); }
+.box-line { padding: 9px 2px; cursor: pointer; }
 .box-line + .box-line { border-top: 1px solid var(--surface-2); }
-.box-icon { color: var(--muted); padding-top: 1px; display: flex; }
-.box-price { font-size: 14px; font-weight: 500; color: var(--muted); }
-.box-error { color: var(--danger); }
-.box-error .line-meta, .box-error .box-icon { color: var(--danger); }
+.box-line > .icon { color: var(--muted); }
+.box-line .line-name { font-size: 16px; }
+.box-line .line-amt { font-size: 16px; }
+.box-note { min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.box-error, .box-error > .icon { color: var(--danger); }
 
 .cart-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -243,27 +252,23 @@ button:disabled { cursor: not-allowed; }
 .cart-empty-title { font-size: 16px; font-weight: 600; color: var(--text-2); }
 .cart-empty-hint { font-size: 13px; color: var(--muted); max-width: 260px; line-height: 1.55; text-wrap: balance; }
 
-.box-hint {
-  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
-  margin: 0 16px 10px; padding: 9px 12px; border-radius: var(--radius);
-  background: var(--accent-soft); color: var(--accent-ink); font-size: 13.5px; font-weight: 500; line-height: 1.4;
-}
-.box-hint .icon { flex-shrink: 0; }
-.box-hint.strong { background: #ffedd5; animation: flash .8s ease-out; }
 
 /* 下方：小計、數字鍵、結帳 */
 .order-foot {
   flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;
   padding: 10px 16px 14px; border-top: 1px solid var(--border);
 }
-.summary { padding: 0 4px; }
+.summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 0 4px; }
+#sum-discounts { display: contents; }
+/* 小計與各項優惠排成一行（放不下時才換行） */
 .sum-row {
-  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
   padding: 2px 0; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
+.sum-row > span:last-child { color: var(--text-2); font-weight: 600; }
 .sum-row small { font-size: 12px; margin-left: 4px; }
 .sum-row.save span:last-child { color: var(--ok); font-weight: 600; }
-.packing-tag { width: 100%; border: 0; background: none; font: inherit; color: var(--warn); }
+.packing-tag { flex-basis: 100%; justify-content: space-between; border: 0; background: none; font: inherit; color: var(--warn); }
 .packing-tag > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
 .packing-tag .link { color: var(--warn); text-decoration-color: currentColor; }
 
@@ -701,7 +706,6 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
   .prod-count { min-width: 24px; height: 24px; font-size: 13px; padding: 0 6px; }
   .order-head { padding: 12px 12px 6px; }
   .order-foot { padding: 8px 12px 12px; }
-  .box-hint { margin: 0 12px 8px; }
 }
 @media (max-width: 960px) {
   .topnav .ghost > span { display: none; }

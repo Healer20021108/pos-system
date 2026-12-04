@@ -343,7 +343,11 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       wrap('payments', fbtn('payments', '付款方式', F.payments, (c) => label(PAYMENTS, c)),
         () => optionPopover(PAYMENTS, F.payments, countBy('payment'))),
       wrap('channels', fbtn('channels', '銷售方式', F.channels, (c) => label(CHANNELS, c)),
-        () => optionPopover(CHANNELS, F.channels, countBy('channel'))),
+        () => {
+          // 不再使用的銷售方式（例如內用）只在期間內有交易時列出
+          const counts = countBy('channel');
+          return optionPopover(CHANNELS.filter((c) => !c.retired || counts.get(c.code)), F.channels, counts);
+        }),
     );
   }
 

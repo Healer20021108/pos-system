@@ -2,15 +2,15 @@
 
 import { h, money, dollars, componentsText, weekday, todayStr, tint } from './util.js';
 import { api, isDemo } from './api.js';
-import { discountLabel, parseRate, boxHint } from './calc.js';
+import { discountLabel, parseRate } from './calc.js';
 import { boxLabel } from './boxes.js';
-import { CHANNELS, MAX_QTY } from './config.js';
+import { channelOptions, MAX_QTY } from './config.js';
 import { toast, confirmDialog, numberDialog, hasModal, alertDialog, openModal, btn } from './ui.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
   state, subscribe, emit, restoreCart, selectedLine, activeCategories, productsOf, productColor,
   addProduct, select, moveSelection, setQty, changeQty, removeSelected, undoRemove, toggleComp, setChannel,
-  resetCart, loadForEdit, currentCart, pricingContext, threeBoxQty, setLineDiscount, splitSelected,
+  resetCart, loadForEdit, currentCart, threeBoxQty, setLineDiscount, splitSelected,
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
@@ -48,7 +48,7 @@ function render() {
 }
 
 function renderChannels() {
-  $('channels').replaceChildren(...CHANNELS.map((c) => h('button', {
+  $('channels').replaceChildren(...channelOptions(state.channel).map((c) => h('button', {
     class: state.channel === c.code ? 'on' : '',
     role: 'radio', 'aria-checked': String(state.channel === c.code),
     onclick: () => setChannel(c.code),
@@ -64,6 +64,7 @@ function boxPriceText(b) {
   return `${dollars(b.price - extra)}${extra > 0 ? ` ＋差價 ${dollars(extra)}` : ''}`;
 }
 
+/** 訂單明細一列：品名（標籤）、數量 × 單價、金額，全部排在同一行 */
 function lineEl(l, i) {
   const selected = l.uid === state.selected;
   const tags = [];
@@ -72,45 +73,50 @@ function lineEl(l, i) {
   if (l.comboSize) tags.push(h('span', { class: 'tag' }, `${l.comboSize} 件組合`));
   return h('div', {
     class: ['line', selected ? 'selected' : '', l.uid === state.flash ? 'flash' : ''].join(' '),
+    title: l.comboSize ? `${l.name}：${componentsText(l.components)}` : l.name,
     onclick: () => { if (!selected) { select(l.uid); emit(); } },
   },
     h('div', { class: 'line-row' },
-      h('div', { class: 'line-main' },
-        h('div', { class: 'line-name' }, h('span', {}, l.name), tags),
-        h('div', { class: 'line-meta' }, `${l.qty} × ${dollars(l.unitPrice)}`,
-          l.comboSize ? ` · ${componentsText(l.components)}` : ''),
-      ),
-      h('div', { class: 'line-amt' },
-        h('b', {}, dollars(l.lineTotal)),
-        l.discount ? h('s', {}, dollars(l.gross)) : null),
+      h('span', { class: 'line-name' }, l.name),
+      tags,
+      h('span', { class: 'line-qty' }, `${l.qty} × ${dollars(l.unitPrice)}`),
+      h('span', { class: 'line-amt' }, dollars(l.lineTotal)),
     ),
   );
 }
 
-/** 盒裝優惠列（點一下開啟裝盒設定） */
+/** 盒裝優惠：相同盒型合併成一列（點一下開啟裝盒設定；內容放在滑鼠提示） */
 function boxSection(c) {
   const rows = [];
   if (c.boxError) {
-    rows.push(h('div', { class: 'box-line box-error', onclick: onPacking },
-      h('span', { class: 'box-icon' }, icon('alert', 18)),
-      h('div', { class: 'line-main' }, h('div', { class: 'line-name' }, '裝盒設定需要調整'), h('div', { class: 'line-meta' }, c.boxError))));
+    rows.push(h('div', { class: 'box-line box-error', onclick: onPacking, title: c.boxError },
+      icon('alert', 18),
+      h('span', { class: 'line-name' }, '裝盒設定需要調整'),
+      h('span', { class: 'box-note' }, c.boxError)));
   }
+  const groups = new Map();
   for (const b of c.boxes.filter((x) => x.kind !== 'three')) {
-    rows.push(h('div', { class: 'box-line', onclick: onPacking, title: '點一下調整裝盒方式' },
-      h('span', { class: 'box-icon' }, icon('box', 18)),
-      h('div', { class: 'line-main' },
-        h('div', { class: 'line-name' }, boxLabel(b), h('span', { class: 'box-price' }, boxPriceText(b))),
-        h('div', { class: 'line-meta' }, componentsText(b.items))),
-      h('div', { class: 'line-amt save' }, b.discount ? `−${dollars(b.discount)}` : '')));
+    const key = `${b.size}-${b.kind}`;
+    const g = groups.get(key) || { box: b, count: 0, discount: 0, tips: [] };
+    g.count += 1;
+    g.discount += b.discount;
+    g.tips.push(`${boxPriceText(b)}：${componentsText(b.items)}`);
+    groups.set(key, g);
+  }
+  for (const g of groups.values()) {
+    rows.push(h('div', { class: 'box-line', onclick: onPacking, title: `${g.tips.join('\n')}\n（點一下調整裝盒方式）` },
+      icon('box', 18),
+      h('span', { class: 'line-name' }, boxLabel(g.box)),
+      h('span', { class: 'line-qty' }, `× ${g.count}`),
+      h('span', { class: 'line-amt save' }, g.discount ? `−${dollars(g.discount)}` : '')));
   }
   const three = c.boxes.filter((x) => x.kind === 'three');
   if (three.length) {
-    const qty = three.reduce((s, b) => s + b.items.reduce((t, i) => t + i.qty, 0), 0);
-    rows.push(h('div', { class: 'box-line', onclick: onPacking, title: '點一下調整裝盒方式' },
-      h('span', { class: 'box-icon' }, icon('box', 18)),
-      h('div', { class: 'line-main' },
-        h('div', { class: 'line-name' }, `三入盒 × ${three.length}`),
-        h('div', { class: 'line-meta' }, `${qty} 顆以原價計，盒費見「三入盒」品項`))));
+    rows.push(h('div', { class: 'box-line', onclick: onPacking, title: '三入盒的甜甜圈以原價計，盒費見「三入盒」品項（點一下調整裝盒方式）' },
+      icon('box', 18),
+      h('span', { class: 'line-name' }, '三入盒（原價）'),
+      h('span', { class: 'line-qty' }, `× ${three.length}`),
+      h('span', { class: 'line-amt' })));
   }
   return rows.length ? h('div', { class: 'box-group' }, rows) : null;
 }
@@ -131,7 +137,7 @@ function renderCart() {
   const discRow = (label, amount, cls = '') => h('div', { class: `sum-row ${cls}` }, h('span', {}, label), h('span', {}, `−${dollars(amount)}`));
   $('sum-discounts').replaceChildren(...[
     c.boxDiscount ? discRow('盒裝優惠', c.boxDiscount, 'save') : null,
-    c.lineDiscount ? discRow('品項折扣／招待', c.lineDiscount) : null,
+    c.lineDiscount ? discRow('折扣／招待', c.lineDiscount) : null,
     c.orderDiscount ? discRow(`整筆 ${discountLabel(state.orderDiscount)}`, c.orderDiscount) : null,
   ].filter(Boolean));
   $('t-total').textContent = dollars(c.total);
@@ -146,19 +152,6 @@ function renderCart() {
   // 沒有優惠也沒有指定裝盒時不顯示小計區
   $('summary').hidden = $('sum-sub').hidden && ptag.hidden;
 
-  const hint = boxHint(c, pricingContext(), state.packing);
-  const hintEl = $('box-hint');
-  hintEl.hidden = !hint;
-  if (hint) {
-    const what = hint.plain ? '原味' : ` ${dollars(hint.unitPrice)} 口味`;
-    const box = `${hint.size} 入${hint.kind === 'plain' ? '全原味' : ''}盒`;
-    const cost = hint.extra > 0 ? `只多 ${dollars(hint.extra)}`
-      : hint.extra === 0 ? '總價不變' : `總價反而少 ${dollars(-hint.extra)}`;
-    hintEl.replaceChildren(icon('sparkle', 18), h('span', {}, `再加 ${hint.qty} 顆${what}湊成 ${box}，${cost}`));
-    hintEl.title = `單買 ${hint.qty} 顆要 ${dollars(hint.qty * hint.unitPrice)}`;
-    hintEl.classList.toggle('strong', hint.extra <= 0);
-  }
-
   const empty = !state.lines.length;
   const clear = $('fn-clear');
   clear.disabled = empty && !state.editing;
@@ -172,7 +165,7 @@ function renderCart() {
   co.classList.toggle('editing', !!state.editing);
   $('checkout-label').textContent = state.editing ? '儲存修改' : '結帳';
 
-  // 版面（湊盒提示、小計列）都更新完才捲動，否則清單高度還會再變
+  // 版面（小計列）都更新完才捲動，否則清單高度還會再變
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
   if (flashed && flashed === state.lines.at(-1)?.uid) $('cart-wrap').scrollTop = $('cart-wrap').scrollHeight;
   else body.querySelector('.line.selected')?.scrollIntoView({ block: 'nearest' });

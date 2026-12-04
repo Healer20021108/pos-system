@@ -4,7 +4,7 @@ import { h, money, minus, dollars } from './util.js';
 import { openModal, btn } from './ui.js';
 import { api } from './api.js';
 import { toDraft } from './calc.js';
-import { CHANNELS, PAYMENTS, EDIT_REASONS } from './config.js';
+import { CHANNELS, PAYMENTS, EDIT_REASONS, channelOptions } from './config.js';
 import { state, rememberPayment, setChannel, currentCart } from './store.js';
 
 /** 回傳已記錄的交易，取消則回傳 null */
@@ -32,7 +32,7 @@ export function openCheckoutDialog() {
   okBtn.style.minWidth = '220px';
 
   function renderSegs() {
-    channelSeg.replaceChildren(...CHANNELS.map((ch) => h('button', {
+    channelSeg.replaceChildren(...channelOptions(state.channel).map((ch) => h('button', {
       class: form.channel === ch.code ? 'on' : '',
       onclick: () => {
         form.channel = ch.code;

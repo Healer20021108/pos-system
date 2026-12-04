@@ -1,12 +1,17 @@
 // 可依門市需求調整的選項。代碼（code）會存進資料庫，請勿任意更改已使用的代碼。
 
-/** 銷售方式 */
+/**
+ * 銷售方式。retired：不再提供選擇，只保留名稱讓舊交易正常顯示（代碼仍在資料庫中）。
+ */
 export const CHANNELS = [
   { code: 'takeout', label: '外帶' },
-  { code: 'dinein', label: '內用' },
+  { code: 'dinein', label: '內用', retired: true },
   { code: 'ubereats', label: 'Uber Eats', payment: 'platform' },
   { code: 'foodpanda', label: 'foodpanda', payment: 'platform' },
 ];
+
+/** 點單時可選的銷售方式；修改舊交易時保留它原本的銷售方式 */
+export const channelOptions = (current) => CHANNELS.filter((c) => !c.retired || c.code === current);
 
 /** 付款方式（僅作紀錄，實際收款由百貨 POS 處理） */
 export const PAYMENTS = [
