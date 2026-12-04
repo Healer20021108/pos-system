@@ -180,10 +180,6 @@ function renderCatalog() {
     onclick: () => { state.activeCategoryId = c.id; renderCatalog(); },
   }, h('span', { class: 'cat-dot' }), c.name)));
 
-  // 每個商品在目前訂單中的數量（顯示在按鍵右上角）
-  const inCart = new Map();
-  for (const l of state.lines) inCart.set(l.productId, (inCart.get(l.productId) || 0) + l.qty);
-
   const prods = state.activeCategoryId == null ? [] : productsOf(state.activeCategoryId);
   // 依小標題分組（例如飲品的咖啡／冰沙／茶類／其他）
   const groups = [];
@@ -195,17 +191,15 @@ function renderCatalog() {
   }
   const button = (p) => {
     const tag = p.variants?.length ? tempTag(p) : p.isPlain ? '原味' : '';
-    const n = inCart.get(p.id);
     const color = productColor(p);
     // 按鍵底色為商品（分類）顏色的淡色
     return h('button', {
-      class: `prod ${n ? 'has' : ''}`,
+      class: 'prod',
       style: { '--c': color, '--c-bg': tint(color, 0.07), '--c-deco': tint(color, 0.13), '--c-press': tint(color, 0.15) },
       onclick: () => onProduct(p),
     },
       h('span', { class: 'prod-name' }, nameWithBreak(p.name)),
       tag ? h('span', { class: 'prod-tag' }, tag) : null,
-      n ? h('span', { class: 'prod-count' }, n) : null,
     );
   };
   $('products').replaceChildren(...(prods.length
