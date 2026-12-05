@@ -194,17 +194,17 @@ button:disabled { cursor: not-allowed; }
 /* 訂單明細：有格線的表格（品名｜數量｜單價｜金額），字一律 14px，只有金額用粗體 */
 .order-lines {
   flex: 1; min-height: 0; overflow-y: auto; position: relative; padding: 0 16px 8px;
-  scroll-padding-top: 40px; /* 捲到選取列時不要被固定的表頭蓋住 */
+  scroll-padding-top: 30px; /* 捲到選取列時不要被固定的表頭蓋住 */
 }
 .cart-table {
   width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0;
-  font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums;
+  font-size: 14px; line-height: 18px; font-variant-numeric: tabular-nums;
 }
 .col-qty { width: 46px; }
 .col-unit { width: 62px; }
 .col-amt { width: 76px; }
 .cart-table th, .cart-table td {
-  padding: 8px; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding: 5px 8px; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
 }
 .cart-table th:first-child, .cart-table td:first-child { border-left: 1px solid var(--border); }
