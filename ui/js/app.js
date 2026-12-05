@@ -195,8 +195,7 @@ function renderCatalog() {
   const useShort = !!state.settings?.shortNames;
   const label = (p) => (useShort && p.shortName ? p.shortName : nameWithBreak(p.name));
   const button = (p) => {
-    let tag = p.variants?.length ? tempTag(p) : p.isPlain ? '原味' : '';
-    if (useShort && tag === p.shortName) tag = ''; // 簡稱就是「原味」時不重複顯示
+    const tag = p.variants?.length ? tempTag(p) : ''; // 只有飲品顯示冰熱標籤
     const color = productColor(p);
     // 按鍵底色為商品（分類）顏色的淡色
     return h('button', {
