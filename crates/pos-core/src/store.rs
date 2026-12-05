@@ -370,6 +370,7 @@ impl Store {
                     is_plain: r.get(9)?,
                     group: r.get(10)?,
                     variants: serde_json::from_str(&variants).unwrap_or_default(),
+                    name_locked: seed::is_locked_name(&r.get::<_, String>(2)?),
                     short_name: r.get(12)?,
                 })
             })?
@@ -417,6 +418,19 @@ impl Store {
         let name = p.name.trim();
         if name.is_empty() {
             return Err(PosError::invalid("請輸入商品名稱"));
+        }
+        if let Some(id) = p.id {
+            let old: Option<String> = self
+                .conn
+                .query_row("SELECT name FROM products WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(old) = old.filter(|o| seed::is_locked_name(o) && o != name) {
+                return Err(PosError::invalid(format!(
+                    "「{old}」是門市原有的甜甜圈，品名不能修改"
+                )));
+            }
         }
         if !(0..=crate::calc::MAX_PRICE).contains(&p.price) {
             return Err(PosError::invalid("售價需介於 0 到 1,000,000 元"));
@@ -1692,6 +1706,58 @@ mod tests {
         s.conn.pragma_update(None, "user_version", 3).unwrap();
         let s = Store::init(s.conn).unwrap();
         assert_eq!(plain_names(&s), ["原味糖霜甜甜圈"]);
+    }
+
+    #[test]
+    fn donut_names_are_locked() {
+        let mut s = Store::open_in_memory().unwrap();
+        let products = s.catalog().unwrap().products;
+        let locked: Vec<&str> = products
+            .iter()
+            .filter(|p| p.name_locked)
+            .map(|p| p.name.as_str())
+            .collect();
+        let donuts: Vec<&str> = seed::DONUTS.iter().map(|&(n, _)| n).collect();
+        assert_eq!(locked, donuts);
+        let input = |p: &Product| ProductInput {
+            id: Some(p.id),
+            category_id: p.category_id,
+            name: p.name.clone(),
+            price: p.price,
+            color: None,
+            sort_order: p.sort_order,
+            active: p.active,
+            combo_size: 0,
+            combo_category_ids: vec![],
+            is_plain: false,
+            group: p.group.clone(),
+            variants: vec![],
+            short_name: p.short_name.clone(),
+        };
+        let matcha = products.iter().find(|p| p.name == "抹茶甜甜圈").unwrap();
+        // 改品名：拒絕
+        let mut x = input(matcha);
+        x.name = "新抹茶甜甜圈".into();
+        let e = s.save_product(&x).unwrap_err().to_string();
+        assert!(e.contains("品名不能修改"), "{e}");
+        // 其他欄位照常可改（前後空白不算改名）
+        let mut x = input(matcha);
+        x.name = " 抹茶甜甜圈 ".into();
+        x.price = 50;
+        x.short_name = "抹".into();
+        let saved = s.save_product(&x).unwrap();
+        assert_eq!((saved.price, saved.short_name.as_str()), (50, "抹"));
+        assert!(saved.name_locked);
+        // 非甜甜圈仍可改名
+        let shell = products
+            .iter()
+            .find(|p| p.name == "微笑檸檬夾心貝")
+            .unwrap();
+        let mut x = input(shell);
+        x.name = "檸檬夾心貝".into();
+        let saved = s.save_product(&x).unwrap();
+        assert_eq!(saved.name, "檸檬夾心貝");
+        assert!(!saved.name_locked);
     }
 
     #[test]

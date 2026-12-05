@@ -55,7 +55,6 @@ export function openSettings({ reload }) {
       },
         h('td', {}, h('span', { class: 'dot', style: { background: p.color || catColor(p.categoryId) } }), p.name,
           p.shortName ? h('span', { class: 'badge' }, `簡稱 ${p.shortName}`) : null,
-          p.isPlain ? h('span', { class: 'badge badge-combo' }, '原味') : null,
           p.variants?.length ? h('span', { class: 'badge badge-warn' }, `${p.variants.length} 種規格`) : null,
           p.comboSize ? h('span', { class: 'badge badge-combo' }, `組合 ${p.comboSize} 件`) : null),
         h('td', {}, catName(p.categoryId), p.group ? h('span', { class: 'items-sum' }, p.group) : null),
@@ -76,7 +75,11 @@ export function openSettings({ reload }) {
   function productForm(p) {
     p.variants = (p.variants || []).map((v) => ({ ...v }));
     const err = h('div', { class: 'error-text' });
-    const name = h('input', { class: 'input', value: p.name, maxlength: 30, oninput: markDirty });
+    // 門市原有的甜甜圈品名固定（後端同樣會拒絕修改）
+    const name = h('input', {
+      class: 'input', value: p.name, maxlength: 30, oninput: markDirty,
+      disabled: !!p.nameLocked, title: p.nameLocked ? '門市原有的甜甜圈，品名不能修改' : null,
+    });
     const price = h('input', { class: 'input', value: String(p.price), inputmode: 'numeric', maxlength: 7, oninput: markDirty });
     const sort = h('input', { class: 'input', value: String(p.sortOrder), inputmode: 'numeric', maxlength: 5, oninput: markDirty });
     const group = h('input', { class: 'input', value: p.group || '', maxlength: 20, placeholder: '選填，例如：咖啡、茶類', oninput: markDirty });
@@ -144,7 +147,7 @@ export function openSettings({ reload }) {
     return h('div', {},
       h('h3', { style: { marginTop: 0 } }, p.id ? `修改商品：${p.name}` : '新增商品'),
       h('div', { class: 'row' },
-        h('div', { class: 'field', style: { flex: 2 } }, h('label', {}, '品名'), name),
+        h('div', { class: 'field', style: { flex: 2 } }, h('label', {}, p.nameLocked ? '品名（固定）' : '品名'), name),
         h('div', { class: 'field' }, h('label', {}, '簡稱（按鍵用）'), shortName),
         h('div', { class: 'field' }, h('label', {}, '售價（元）'), price)),
       h('div', { class: 'field' }, h('div', { class: 'field-label' }, '分類'), catSeg),

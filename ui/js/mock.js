@@ -16,6 +16,15 @@ const SHORT_NAMES = {
   香草糖霜蛋糕: '香草', 醇黑巧克力糖霜蛋糕: '巧蛋', 核桃巧克力蛋糕: '核桃', 靜岡抹茶蛋糕: '抹蛋',
 };
 
+/** 門市原有的甜甜圈（與 Rust 端 seed::DONUTS 相同）：品名固定不能修改；第一項是唯一的原味 */
+const DONUTS = [
+  ['原味糖霜甜甜圈', 42], ['繽紛巧克力甜甜圈', 47], ['繽紛草莓甜甜圈', 47], ['海鹽焦糖甜甜圈', 47],
+  ['杏仁白巧克力甜甜圈', 47], ['花生糖霜甜甜圈', 47], ['抹茶甜甜圈', 47], ['草莓糖霜甜甜圈', 47],
+  ['巧克力糖霜甜甜圈', 47], ['肉桂糖甜甜圈', 47], ['可可餅乾甜甜圈', 57], ['榛果脆脆甜甜圈', 57],
+];
+const PLAIN_DONUT = DONUTS[0][0];
+const isLockedName = (name) => DONUTS.some(([n]) => n === name);
+
 /** 與 Rust 端 crates/pos-core/src/seed.rs 相同的門市菜單 */
 function seed() {
   const cats = [
@@ -25,10 +34,7 @@ function seed() {
   const [donut, shell, cake, limited, drink, pack, , gift] = cats.map((c) => c.id);
   const hotIced = (m, l) => [['熱', 'M', m], ['熱', 'L', l], ['冰', 'M', m], ['冰', 'L', l]];
   const rows = [
-    [donut, '原味糖霜甜甜圈', 42, true],
-    ...['繽紛巧克力甜甜圈', '繽紛草莓甜甜圈', '海鹽焦糖甜甜圈', '杏仁白巧克力甜甜圈', '花生糖霜甜甜圈', '抹茶甜甜圈',
-      '草莓糖霜甜甜圈', '巧克力糖霜甜甜圈', '肉桂糖甜甜圈'].map((n) => [donut, n, 47]),
-    [donut, '可可餅乾甜甜圈', 57], [donut, '榛果脆脆甜甜圈', 57],
+    ...DONUTS.map(([n, price]) => [donut, n, price, n === PLAIN_DONUT]),
     ...['微笑檸檬夾心貝', '紐約起士夾心貝', '糖霜草莓夾心貝'].map((n) => [shell, n, 57]),
     [cake, '香草糖霜蛋糕', 47],
     ...['醇黑巧克力糖霜蛋糕', '核桃巧克力蛋糕', '靜岡抹茶蛋糕'].map((n) => [cake, n, 57]),
@@ -53,7 +59,7 @@ function seed() {
     return {
       id: 100 + i, categoryId, name, price: variants.length ? Math.min(...variants.map((v) => v.price)) : price,
       color: null, sortOrder: i + 1, active: true, comboSize: 0, comboCategoryIds: [], isPlain, group, variants,
-      shortName: SHORT_NAMES[name] || '',
+      shortName: SHORT_NAMES[name] || '', nameLocked: isLockedName(name),
     };
   });
   return {
@@ -78,7 +84,8 @@ function load() {
   for (const p of d.products) if (p.shortName == null) p.shortName = SHORT_NAMES[p.name] || '';
   d.settings.shortNames = !!d.settings.shortNames;
   // 原味由程式固定（與 Rust 端升級相同）：不小心取消過的補回
-  if (!d.products.some((p) => p.isPlain)) for (const p of d.products) if (p.name === '原味糖霜甜甜圈') p.isPlain = true;
+  if (!d.products.some((p) => p.isPlain)) for (const p of d.products) if (p.name === PLAIN_DONUT) p.isPlain = true;
+  for (const p of d.products) p.nameLocked = isLockedName(p.name);
   return d;
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
@@ -204,12 +211,14 @@ const handlers = {
     if ([...shortName].length > 6) fail('簡稱最多 6 個字');
     const p = {
       ...input, name, comboCategoryIds: input.comboSize > 0 ? input.comboCategoryIds : [],
-      isPlain: false, group: (input.group || '').trim(), variants, shortName,
+      isPlain: false, group: (input.group || '').trim(), variants, shortName, nameLocked: isLockedName(name),
       price: variants.length ? Math.min(...variants.map((v) => v.price)) : input.price,
     };
     if (input.id) {
       const i = db.products.findIndex((x) => x.id === input.id);
       if (i < 0) fail('找不到此商品');
+      const old = db.products[i].name;
+      if (isLockedName(old) && old !== name) fail(`「${old}」是門市原有的甜甜圈，品名不能修改`);
       p.isPlain = !!db.products[i].isPlain; // 原味由程式固定，修改商品時保留
       db.products[i] = p;
     } else {

@@ -84,6 +84,9 @@ pub struct Product {
     /// 簡稱，例如「繽巧」；空白時按鍵顯示全名。
     #[serde(default)]
     pub short_name: String,
+    /// 門市原有的甜甜圈（seed::DONUTS）品名固定，不能修改。
+    #[serde(default)]
+    pub name_locked: bool,
 }
 
 /// 商品規格，例如「冰 L $90」。溫度或尺寸可留空。
