@@ -279,12 +279,22 @@ function saveHeld(list) {
   else localStorage.removeItem(HELD_KEY);
 }
 
-/** 掛單：暫存目前的交易並清空購物車。成功回傳掛起的單，失敗回傳錯誤訊息字串。 */
-export function holdCart() {
+/** 還能不能掛單；可以時回傳 null，否則回傳原因 */
+export function holdError() {
   if (state.editing) return '修改交易時不能掛單，請先儲存或取消修改';
   if (!state.lines.length) return '目前沒有品項可以掛單';
+  if (heldOrders().length >= MAX_HELD) return `最多只能掛 ${MAX_HELD} 張單，請先提單或刪除不要的掛單`;
+  return null;
+}
+
+/**
+ * 掛單：暫存目前的交易並清空購物車。成功回傳掛起的單，失敗回傳錯誤訊息字串。
+ * remindOn：提醒日期（YYYY-MM-DD，可省略）；note：備註（例如客人姓名、取貨時間）
+ */
+export function holdCart({ remindOn = null, note = '' } = {}) {
+  const error = holdError();
+  if (error) return error;
   const list = heldOrders();
-  if (list.length >= MAX_HELD) return `最多只能掛 ${MAX_HELD} 張單，請先提單或刪除不要的掛單`;
   const order = {
     id: uid(),
     no: Math.max(0, ...list.map((x) => x.no || 0)) + 1, // 全部提完後從 1 重新編號
@@ -293,6 +303,8 @@ export function holdCart() {
     orderDiscount: state.orderDiscount,
     packing: state.packing,
     channel: state.channel,
+    remindOn: remindOn || null,
+    note: note || '',
   };
   saveHeld([...list, order]);
   resetCart();
@@ -307,6 +319,17 @@ export function takeHeld(id) {
   const [order] = list.splice(i, 1);
   saveHeld(list);
   return order;
+}
+
+/** 修改掛單的提醒日期與備註 */
+export function updateHeld(id, { remindOn, note }) {
+  const list = heldOrders();
+  const o = list.find((x) => x.id === id);
+  if (!o) return;
+  o.remindOn = remindOn || null;
+  o.note = note || '';
+  saveHeld(list);
+  emit();
 }
 
 /** 刪除掛單（不載入） */

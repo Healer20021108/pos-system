@@ -73,18 +73,28 @@ button:disabled { cursor: not-allowed; }
   height: 56px; padding: 0 12px 0 16px; flex-shrink: 0;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }
 .brand-mark {
   width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
   display: grid; place-items: center;
   background: var(--primary); color: #fff; font-size: 10.5px; font-weight: 800; letter-spacing: .6px;
 }
-.brand-text { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; flex-shrink: 0; max-width: 220px; }
 .brand-text b { font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 99px; white-space: nowrap; }
 .pill-warn { background: var(--warn-soft); color: var(--warn); }
-.topbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* 掛單提醒：今天到期為橘色，已過期為紅色 */
+.remind-pill {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 72px; max-width: 520px; height: 34px; padding: 0 14px;
+  border-radius: 99px; border: 1px solid #fcd34d; background: var(--warn-soft); color: var(--warn);
+  font-size: 14px; font-weight: 650; white-space: nowrap;
+}
+.remind-pill > span { overflow: hidden; text-overflow: ellipsis; }
+.remind-pill .icon { flex-shrink: 0; }
+.remind-pill.overdue { border-color: #fecaca; background: var(--danger-soft); color: var(--danger); }
+.remind-pill:active { transform: translateY(1px); }
+.topbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
 .status { display: flex; align-items: center; }
 .status-item {
   display: flex; flex-direction: column; justify-content: center; line-height: 1.25;
@@ -355,6 +365,16 @@ button:disabled { cursor: not-allowed; }
 .held-total { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
 .held-items { grid-column: 1; font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .held-actions { grid-column: 2; display: flex; gap: 8px; justify-content: flex-end; }
+.held-item.due-today { border-color: #fcd34d; background: #fffbeb; }
+.held-item.due-overdue { border-color: #fecaca; background: #fef2f2; }
+.held-note { font-weight: 650; color: var(--text); margin-right: 8px; }
+.remind-tag { font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
+.remind-tag.today { background: var(--warn-soft); color: var(--warn); }
+.remind-tag.overdue { background: var(--danger-soft); color: var(--danger); }
+/* 掛單對話框 */
+.hold-summary { margin-bottom: 14px; font-size: 15px; color: var(--text-2); }
+.seg .remind-date { width: auto; height: 44px; }
+.seg .remind-date.on { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
 
 /* ───────── 對話框 ───────── */
 .modal-backdrop {

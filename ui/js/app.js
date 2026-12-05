@@ -10,14 +10,14 @@ import { icon, hydrateIcons } from './icons.js';
 import {
   state, subscribe, emit, restoreCart, selectedLine, activeCategories, productsOf, productColor,
   addProduct, select, moveSelection, setQty, changeQty, removeSelected, undoRemove, toggleComp, setChannel,
-  resetCart, loadForEdit, currentCart, threeBoxQty, heldOrders, holdCart, takeHeld, loadHeld, setLineDiscount, splitSelected,
+  resetCart, loadForEdit, currentCart, threeBoxQty, heldOrders, holdCart, holdError, takeHeld, loadHeld, setLineDiscount, splitSelected,
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
 import { openVariantDialog, tempTag } from './variant.js';
 import { openCheckoutDialog, quickCheckout, directPayment } from './checkout.js';
 import { openHistory } from './history.js';
-import { openRecallDialog } from './held.js';
+import { openRecallDialog, openHoldDialog, dueReminders, heldName } from './held.js';
 import { openSettings } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
@@ -178,6 +178,7 @@ function renderCart() {
   $('fn-hold').disabled = empty || !!state.editing;
   $('fn-recall').disabled = !held || !!state.editing;
   $('recall-hint').textContent = held ? `取回掛著的交易（${held} 張）` : '目前沒有掛單';
+  renderReminders();
 
   // 版面（小計列）都更新完才捲動，否則清單高度還會再變
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
@@ -255,6 +256,7 @@ function renderClock() {
   const p = (x) => String(x).padStart(2, '0');
   $('clock-date').textContent = `${p(d.getMonth() + 1)}/${p(d.getDate())}（${weekday(todayStr(d))}）`;
   $('clock').textContent = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  renderReminders(); // 過了午夜，隔天的提醒要出現
 }
 
 async function refreshStatus() {
@@ -354,14 +356,34 @@ function toggleMore(open = $('more-menu').hidden) {
   $('fn-more').setAttribute('aria-expanded', String(open));
 }
 
-function onHold() {
+async function onHold() {
   toggleMore(false);
-  const total = currentCart().total;
-  const r = holdCart();
+  const error = holdError();
+  if (error) { toast(error, 'warn'); return; }
+  const c = currentCart();
+  const opts = await openHoldDialog({ summary: `${state.lines.length} 項 · ${money(c.itemQty)} 件 · 應收 ${dollars(c.total)}` });
+  if (!opts) return;
+  const r = holdCart(opts);
   if (typeof r === 'string') { toast(r, 'warn'); return; }
   buffer = '';
   renderNumpad();
-  toast(`已掛單 ${r.no}（${dollars(total)}），可從「更多 → 提單」取回`, 'ok');
+  const when = r.remindOn ? `，${r.remindOn === todayStr() ? '今天' : `${r.remindOn.slice(5).replace('-', '/')} `}會在上方提醒` : '';
+  toast(`已掛單 ${r.no}（${dollars(c.total)}）${when}；可從「更多 → 提單」取回`, 'ok');
+}
+
+/** 頂端列的掛單提醒（提醒日期是今天或已過） */
+function renderReminders() {
+  const { today, overdue } = dueReminders();
+  const pill = $('remind-pill');
+  pill.hidden = !today.length && !overdue.length;
+  if (pill.hidden) return;
+  pill.classList.toggle('overdue', overdue.length > 0);
+  const parts = [];
+  // 已過期的較緊急，放在前面（文字太長被截斷時仍看得到）
+  if (overdue.length) parts.push(`已過提醒日：${overdue.map(heldName).join('、')}`);
+  if (today.length) parts.push(`今天要準備：${today.map(heldName).join('、')}`);
+  $('remind-text').textContent = parts.join('　');
+  pill.title = `${parts.join('\n')}\n（點一下開啟提單）`;
 }
 
 async function onRecall() {
@@ -517,6 +539,7 @@ function wire() {
   $('fn-more').onclick = () => toggleMore();
   $('fn-hold').onclick = onHold;
   $('fn-recall').onclick = onRecall;
+  $('remind-pill').onclick = onRecall;
   // 點選單外面只關閉選單，這一下不觸發底下的按鍵（避免誤加商品）
   let swallowClick = false;
   document.addEventListener('pointerdown', (e) => {
