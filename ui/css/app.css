@@ -479,6 +479,40 @@ select.input { padding: 0 8px; }
 .pay-cell.grand { background: var(--primary); color: #fff; text-align: right; }
 .pay-cell.grand span { color: var(--faint); }
 .pay-cell.grand b { font-size: 32px; font-weight: 700; }
+/* 左：輸入金額的數字鍵；右：付款方式與付款明細 */
+.pay-grid { display: grid; grid-template-columns: 280px 1fr; gap: 20px; align-items: start; }
+.pay-pad { display: flex; flex-direction: column; gap: 8px; }
+.pay-typed { min-height: 56px; font-size: 30px; }
+.pay-typed.empty::before { content: '輸入金額'; font-size: 16px; font-weight: 500; color: var(--faint); line-height: 40px; }
+.pay-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pay-methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pay-method {
+  height: 56px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+  font-size: 16px; font-weight: 600; color: var(--text-2);
+}
+.pay-method:active { transform: translateY(1px); background: var(--surface-2); }
+.pay-method.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.pay-list { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 12px; }
+.pay-list-head { font-size: 12px; color: var(--muted); padding: 4px 0; }
+.pay-row {
+  display: grid; grid-template-columns: 1fr auto 32px; align-items: center; gap: 8px;
+  min-height: 40px; border-top: 1px solid var(--border); font-size: 16px;
+}
+.pay-row b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.pay-row small { margin-left: 8px; font-size: 12px; color: var(--muted); }
+.pay-row.rest span:first-child { font-weight: 600; }
+.pay-del {
+  width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted);
+}
+.pay-del:active { background: var(--surface-2); color: var(--danger); }
+.pay-change {
+  display: flex; justify-content: space-between; align-items: baseline; padding: 8px 40px 4px 0;
+  border-top: 1px dashed var(--border); color: var(--ok); font-weight: 600;
+}
+.pay-change b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.pay-fixed { padding: 16px; border-radius: var(--radius); background: var(--surface-2); font-size: 17px; font-weight: 600; }
+.pay-fixed .help { margin-top: 4px; font-weight: 400; }
 
 /* 飲品規格 */
 .variant-grid { display: grid; gap: 10px; }

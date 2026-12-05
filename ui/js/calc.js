@@ -117,7 +117,8 @@ export function toDraft(c, packing, meta) {
       counts: packing?.mode === 'manual' ? packing.counts.filter((x) => x.count > 0) : [],
     },
     channel: meta.channel,
-    payment: meta.payment,
+    payment: meta.payment || '',
+    payments: meta.payments || [],
     refNo: meta.refNo || '',
     note: meta.note || '',
   };

@@ -108,6 +108,11 @@ ALTER TABLE products ADD COLUMN short_name TEXT NOT NULL DEFAULT '';
 UPDATE products SET is_plain = 1
  WHERE name = '原味糖霜甜甜圈' AND NOT EXISTS (SELECT 1 FROM products WHERE is_plain = 1);
 "#,
+    // 一筆交易可用多種付款方式；舊交易視為單一付款方式付清
+    r#"
+ALTER TABLE transactions ADD COLUMN payments_json TEXT NOT NULL DEFAULT '[]';
+UPDATE transactions SET payments_json = json_array(json_object('method', payment, 'amount', total));
+"#,
 ];
 
 pub struct Store {
@@ -567,16 +572,16 @@ impl Store {
             "INSERT INTO transactions(txn_no, business_date, seq, created_at, updated_at, status,
                 channel, payment, ref_no, note, cashier, pos_no,
                 subtotal, line_discount, order_discount, discount_total, total, item_qty,
-                box_discount, packing_json, boxes_json)
+                box_discount, packing_json, boxes_json, payments_json)
              VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19)",
+                ?17, ?18, ?19, ?20)",
             params![
                 txn_no,
                 business_date,
                 seq,
                 now_s,
                 draft.channel.trim(),
-                draft.payment.trim(),
+                c.payment,
                 draft.ref_no.trim(),
                 draft.note.trim(),
                 settings.cashier,
@@ -589,7 +594,8 @@ impl Store {
                 c.item_qty,
                 c.box_discount,
                 serde_json::to_string(&c.packing)?,
-                serde_json::to_string(&c.boxes)?
+                serde_json::to_string(&c.boxes)?,
+                serde_json::to_string(&c.payments)?
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -667,7 +673,11 @@ impl Store {
         }
         let list = |n: usize| vec!["?"; n].join(",");
         if !q.payments.is_empty() {
-            wh.push(format!("t.payment IN ({})", list(q.payments.len())));
+            wh.push(format!(
+                "EXISTS (SELECT 1 FROM json_each(t.payments_json) p
+                         WHERE json_extract(p.value, '$.method') IN ({}))",
+                list(q.payments.len())
+            ));
             args.extend(q.payments.iter().map(|x| x.clone().into()));
         }
         if !q.channels.is_empty() {
@@ -811,9 +821,23 @@ impl Store {
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         };
+        // 付款方式：一筆交易用了幾種就各算一次
+        let mut stmt = self.conn.prepare(
+            "SELECT json_extract(p.value, '$.method') AS m, COUNT(DISTINCT t.id)
+             FROM transactions t, json_each(t.payments_json) p
+             WHERE t.business_date BETWEEN ?1 AND ?2 AND t.status = 'completed' GROUP BY m ORDER BY m",
+        )?;
+        let payments = stmt
+            .query_map([from, to], |r| {
+                Ok(FacetCount {
+                    code: r.get(0)?,
+                    count: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(TxnFacets {
             products: products.into_values().collect(),
-            payments: count_by("payment")?,
+            payments,
             channels: count_by("channel")?,
         })
     }
@@ -839,14 +863,14 @@ impl Store {
         tx.execute(
             "UPDATE transactions SET updated_at=?2, channel=?3, payment=?4, ref_no=?5, note=?6,
                 subtotal=?7, line_discount=?8, order_discount=?9, discount_total=?10, total=?11,
-                item_qty=?12, box_discount=?13, packing_json=?14, boxes_json=?15,
+                item_qty=?12, box_discount=?13, packing_json=?14, boxes_json=?15, payments_json=?16,
                 edit_count = edit_count + 1
              WHERE id = ?1",
             params![
                 id,
                 now_s,
                 draft.channel.trim(),
-                draft.payment.trim(),
+                c.payment,
                 draft.ref_no.trim(),
                 draft.note.trim(),
                 c.subtotal,
@@ -857,7 +881,8 @@ impl Store {
                 c.item_qty,
                 c.box_discount,
                 serde_json::to_string(&c.packing)?,
-                serde_json::to_string(&c.boxes)?
+                serde_json::to_string(&c.boxes)?,
+                serde_json::to_string(&c.payments)?
             ],
         )?;
         tx.execute("DELETE FROM transaction_lines WHERE txn_id = ?1", [id])?;
@@ -1013,21 +1038,32 @@ impl Store {
                 u.amount += b.price;
                 u.discount += b.discount;
             }
-            // 結帳方式：外送平台依平台分開
-            let channel = if t.payment == PLATFORM_PAYMENT {
-                t.channel.clone()
-            } else {
-                String::new()
-            };
-            let c = checkouts
-                .entry((t.payment.clone(), channel.clone()))
-                .or_insert_with(|| CheckoutBucket {
-                    payment: t.payment.clone(),
-                    channel,
-                    ..Default::default()
-                });
-            c.count += 1;
-            c.amount += t.total;
+            // 結帳方式與付款方式：一筆用多種付款時，金額依各方式拆開，筆數各算一次；
+            // 外送平台再依平台分開
+            for part in t.payment_parts() {
+                let channel = if part.method == PLATFORM_PAYMENT {
+                    t.channel.clone()
+                } else {
+                    String::new()
+                };
+                let c = checkouts
+                    .entry((part.method.clone(), channel.clone()))
+                    .or_insert_with(|| CheckoutBucket {
+                        payment: part.method.clone(),
+                        channel,
+                        ..Default::default()
+                    });
+                c.count += 1;
+                c.amount += part.amount;
+                let b = payments
+                    .entry(part.method.clone())
+                    .or_insert_with(|| SummaryBucket {
+                        key: part.method.clone(),
+                        ..Default::default()
+                    });
+                b.count += 1;
+                b.amount += part.amount;
+            }
             // 時段帳：created_at 為「YYYY-MM-DD HH:MM:SS」
             if let Some(hour) = t.created_at.get(11..13).and_then(|x| x.parse::<i64>().ok()) {
                 let hb = hours.entry(hour).or_insert_with(|| HourBucket {
@@ -1038,14 +1074,14 @@ impl Store {
                 hb.item_qty += t.item_qty;
                 hb.amount += t.total;
             }
-            for (map, key) in [(&mut channels, &t.channel), (&mut payments, &t.payment)] {
-                let b = map.entry(key.clone()).or_insert_with(|| SummaryBucket {
-                    key: key.clone(),
+            let b = channels
+                .entry(t.channel.clone())
+                .or_insert_with(|| SummaryBucket {
+                    key: t.channel.clone(),
                     ..Default::default()
                 });
-                b.count += 1;
-                b.amount += t.total;
-            }
+            b.count += 1;
+            b.amount += t.total;
             for l in &t.lines {
                 let p = products
                     .entry((l.product_id, l.name.clone()))
@@ -1160,7 +1196,7 @@ fn parse_line((txn_id, mut line, json): LineRow) -> Result<(i64, TxnLine)> {
 const TXN_COLS: &str =
     "id, txn_no, business_date, created_at, updated_at, status, channel, payment,
     ref_no, note, cashier, pos_no, subtotal, line_discount, order_discount, discount_total, total,
-    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json";
+    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json, payments_json";
 
 fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
     Ok(Transaction {
@@ -1188,6 +1224,7 @@ fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
         box_discount: r.get(20)?,
         packing: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or_default(),
         boxes: serde_json::from_str(&r.get::<_, String>(22)?).unwrap_or_default(),
+        payments: serde_json::from_str(&r.get::<_, String>(23)?).unwrap_or_default(),
     })
 }
 
@@ -1317,7 +1354,16 @@ mod tests {
         let active: Vec<_> = c.categories.iter().filter(|c| c.active).collect();
         assert_eq!(active[0].name, "甜甜圈");
         assert!(c.products.iter().filter(|p| p.active).all(|p| p.id > 2));
-        assert_eq!(s.list_transactions("2026-01-01", true).unwrap().len(), 1);
+        let old_txns = s.list_transactions("2026-01-01", true).unwrap();
+        assert_eq!(old_txns.len(), 1);
+        // 舊交易補上單一付款方式
+        assert_eq!(
+            old_txns[0].payments,
+            [PaymentPart {
+                method: old_txns[0].payment.clone(),
+                amount: old_txns[0].total,
+            }]
+        );
 
         // 店家改過的分類不會被替換
         let conn = v01_db(false);
@@ -1355,6 +1401,7 @@ mod tests {
             packing: Packing::default(),
             channel: "takeout".into(),
             payment: "cash".into(),
+            payments: vec![],
             ref_no: String::new(),
             note: String::new(),
         }
@@ -1698,7 +1745,8 @@ mod tests {
         s.conn
             .execute_batch(
                 "UPDATE products SET name = '自訂甜甜圈' WHERE name = '抹茶甜甜圈';
-                 ALTER TABLE products DROP COLUMN short_name;",
+                 ALTER TABLE products DROP COLUMN short_name;
+                 ALTER TABLE transactions DROP COLUMN payments_json;",
             )
             .unwrap();
         s.conn.pragma_update(None, "user_version", 2).unwrap();
@@ -1762,7 +1810,10 @@ mod tests {
 
         // 舊版在設定中取消過原味：升級時補回
         s.conn
-            .execute_batch("UPDATE products SET is_plain = 0")
+            .execute_batch(
+                "UPDATE products SET is_plain = 0;
+                 ALTER TABLE transactions DROP COLUMN payments_json;",
+            )
             .unwrap();
         s.conn.pragma_update(None, "user_version", 3).unwrap();
         let s = Store::init(s.conn).unwrap();
@@ -1879,6 +1930,70 @@ mod tests {
             ]
         );
         assert_eq!(sum.by_hour.iter().map(|x| x.amount).sum::<i64>(), sum.total);
+    }
+
+    #[test]
+    fn split_payments_are_stored_and_reported_per_method() {
+        let mut s = Store::open_in_memory().unwrap();
+        let pay = |m: &str, a: i64| PaymentPart {
+            method: m.into(),
+            amount: a,
+        };
+        let one = s.checkout(&simple_draft(&s, 1), at(5, 10)).unwrap();
+        let mut d = simple_draft(&s, 2);
+        let total = one.total * 2;
+        d.payment = String::new();
+        d.payments = vec![pay("mall", 20), pay("cash", total - 20)];
+        let t = s.checkout(&d, at(5, 11)).unwrap();
+        assert_eq!(t.payment, "cash");
+        assert_eq!(t.payments, d.payments);
+        assert_eq!(s.get_transaction(t.id).unwrap().payments, d.payments);
+
+        // 合計不符 → 不入帳
+        d.payments = vec![pay("mall", 20), pay("cash", total)];
+        assert!(s.checkout(&d, at(5, 11)).is_err());
+
+        let sum = s.daily_summary("2026-12-05").unwrap();
+        let by: Vec<(&str, i64, i64)> = sum
+            .by_payment
+            .iter()
+            .map(|b| (b.key.as_str(), b.count, b.amount))
+            .collect();
+        assert_eq!(by, [("cash", 2, one.total + total - 20), ("mall", 1, 20)]);
+        assert_eq!(
+            sum.by_checkout.iter().map(|b| b.amount).sum::<i64>(),
+            sum.total
+        );
+
+        // 篩選與統計：含任一所選付款方式
+        let q = |payments: &[&str]| TxnQuery {
+            from: "2026-12-05".into(),
+            to: "2026-12-05".into(),
+            include_voided: false,
+            search: String::new(),
+            products: vec![],
+            payments: payments.iter().map(|x| x.to_string()).collect(),
+            channels: vec![],
+            offset: 0,
+            limit: 100,
+            with_facets: true,
+        };
+        let page = s.query_transactions(&q(&["mall"])).unwrap();
+        assert_eq!(page.items.iter().map(|t| t.id).collect::<Vec<_>>(), [t.id]);
+        assert_eq!(s.query_transactions(&q(&["cash"])).unwrap().total_count, 2);
+        let f = page.facets.unwrap();
+        let count = |code: &str| f.payments.iter().find(|c| c.code == code).unwrap().count;
+        assert_eq!((count("cash"), count("mall")), (2, 1));
+
+        // 修改成單一付款方式
+        let mut d = simple_draft(&s, 2);
+        d.payment = "card".into();
+        let u = s
+            .update_transaction(t.id, &d, "付款方式輸入錯誤", at(5, 12))
+            .unwrap();
+        assert_eq!(u.payments, [pay("card", total)]);
+        let log = s.audit_log(t.id).unwrap();
+        assert_eq!(log[1].before.as_ref().unwrap().payments.len(), 2);
     }
 
     #[test]

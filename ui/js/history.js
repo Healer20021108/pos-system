@@ -3,7 +3,7 @@
 import { h, money, minus, dollars, todayStr, weekday, componentsText } from './util.js';
 import { openModal, btn, reasonDialog, confirmDialog, toast } from './ui.js';
 import { api } from './api.js';
-import { CHANNELS, PAYMENTS, VOID_REASONS, label } from './config.js';
+import { CHANNELS, PAYMENTS, VOID_REASONS, label, paymentText } from './config.js';
 import { boxLabel, boxKeyLabel } from './boxes.js';
 import { icon } from './icons.js';
 import { state } from './store.js';
@@ -272,7 +272,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       h('td', {}, t.txnNo.slice(-4), h('span', { class: 'items-sum' },
         ui.from === ui.to ? timeOf(t.createdAt) : `${t.businessDate.slice(5).replace('-', '/')} ${timeOf(t.createdAt)}`)),
       h('td', {}, itemsCell(t),
-        h('span', { class: 'items-sum' }, `${label(CHANNELS, t.channel)}・${label(PAYMENTS, t.payment)}`)),
+        h('span', { class: 'items-sum' }, `${label(CHANNELS, t.channel)}・${paymentText(t, { amounts: false })}`)),
       h('td', { class: 'num' }, money(t.itemQty)),
       h('td', { class: 'num' }, dollars(t.total)),
       h('td', { class: 'keep' },
@@ -453,7 +453,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
         voided ? h('div', { class: 'voided-box' }, `此交易已刪除（原因：${t.voidReason}），不計入日報表`) : null,
         h('div', { class: 'kv' },
           h('span', {}, '銷售方式'), h('div', {}, label(CHANNELS, t.channel)),
-          h('span', {}, '付款方式'), h('div', {}, label(PAYMENTS, t.payment)),
+          h('span', {}, '付款方式'), h('div', {}, paymentText(t)),
           h('span', {}, '收銀員'), h('div', {}, `${t.cashier}（機號 ${t.posNo}）`),
           t.refNo ? [h('span', {}, '百貨單號'), h('div', {}, t.refNo)] : null,
           t.note ? [h('span', {}, '備註'), h('div', {}, t.note)] : null,
@@ -475,7 +475,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
             `　${a.cashier}`,
             a.reason ? `　原因：${a.reason}` : '',
             a.action === 'update' && a.before
-              ? h('div', { class: 'audit-before' }, `修改前：${itemsText(a.before)}　應收 ${dollars(a.before.total)}・${label(PAYMENTS, a.before.payment)}`)
+              ? h('div', { class: 'audit-before' }, `修改前：${itemsText(a.before)}　應收 ${dollars(a.before.total)}・${paymentText(a.before)}`)
               : null,
           )),
         ),

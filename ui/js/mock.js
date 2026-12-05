@@ -115,7 +115,7 @@ const sortByOrder = (a, b) => a.sortOrder - b.sortOrder || a.id - b.id;
 function compute(d) {
   if (!d.lines?.length) fail('交易內容是空的，請先點選商品');
   if (!d.channel?.trim()) fail('請選擇銷售方式');
-  if (!d.payment?.trim()) fail('請選擇付款方式');
+  if (!d.payment?.trim() && !d.payments?.length) fail('請選擇付款方式');
   const lines = d.lines.map((l) => {
     const name = l.name.trim();
     if (!(l.qty >= 1 && l.qty <= MAX_QTY)) fail(`「${name}」數量需介於 1 到 ${MAX_QTY}`);
@@ -149,14 +149,36 @@ function compute(d) {
 
   const afterLines = subtotal - lineDiscount - p.discount;
   if (d.orderDiscount < 0 || d.orderDiscount > afterLines) fail('整筆折扣不正確');
+  const total = afterLines - d.orderDiscount;
+  const payments = splitPayments(d, total);
   return {
+    payment: mainPayment(payments), payments,
     lines, subtotal, lineDiscount, boxDiscount: p.discount, orderDiscount: d.orderDiscount,
     discountTotal: lineDiscount + p.discount + d.orderDiscount,
-    total: afterLines - d.orderDiscount,
+    total,
     itemQty: lines.reduce((s, l) => s + l.qty, 0),
     packing, boxes: p.boxes,
   };
 }
+
+/** 付款方式整理（同 Rust 端 calc.rs）：同一種合併；各筆大於 0 且合計等於應收金額 */
+function splitPayments(d, total) {
+  if (!d.payments?.length) return [{ method: d.payment.trim(), amount: total }];
+  const parts = [];
+  for (const p of d.payments) {
+    const method = (p.method || '').trim();
+    if (!method) fail('請選擇付款方式');
+    if (!Number.isInteger(p.amount) || p.amount < 0 || (p.amount === 0 && total > 0)) fail('付款金額需大於 0');
+    const x = parts.find((y) => y.method === method);
+    if (x) x.amount += p.amount; else parts.push({ method, amount: p.amount });
+  }
+  const paid = parts.reduce((s, p) => s + p.amount, 0);
+  if (paid !== total) fail(`付款金額合計 ${paid} 元與應收金額 ${total} 元不符`);
+  return total === 0 ? parts.slice(0, 1) : parts;
+}
+const mainPayment = (parts) => parts.reduce((b, p) => (!b || p.amount > b.amount ? p : b), null)?.method || '';
+/** 舊資料沒有拆分時視為單一付款方式付清 */
+const partsOf = (t) => (t.payments?.length ? t.payments : [{ method: t.payment, amount: t.total }]);
 
 function audit(t, action, reason, before) {
   db.audit.push({ id: nextId(), txnId: t.id, action, reason, at: nowStr(), cashier: db.settings.cashier, before: before ? clone(before) : null });
@@ -237,7 +259,7 @@ const handlers = {
     const t = {
       id: nextId(), seq, txnNo: `${date.replaceAll('-', '')}-${String(seq).padStart(4, '0')}`,
       businessDate: date, createdAt: now, updatedAt: now, status: 'completed',
-      channel: draft.channel, payment: draft.payment, refNo: draft.refNo.trim(), note: draft.note.trim(),
+      channel: draft.channel, refNo: draft.refNo.trim(), note: draft.note.trim(),
       cashier: db.settings.cashier, posNo: db.settings.posNo, ...c, voidReason: '', editCount: 0,
     };
     db.transactions.push(t);
@@ -263,7 +285,7 @@ const handlers = {
     const inRange = db.transactions.filter((t) => t.businessDate >= q.from && t.businessDate <= q.to);
     const list = inRange
       .filter((t) => q.includeVoided || t.status === 'completed')
-      .filter((t) => !q.payments?.length || q.payments.includes(t.payment))
+      .filter((t) => !q.payments?.length || partsOf(t).some((p) => q.payments.includes(p.method)))
       .filter((t) => !q.channels?.length || q.channels.includes(t.channel))
       .filter((t) => !ids.size || t.lines.some((l) => hitQty(l) > 0 || ids.has(l.productId)))
       .filter((t) => !search || [t.txnNo, t.refNo, t.note || '', ...t.lines.map((l) => l.name)].some((x) => x.toLowerCase().includes(search)))
@@ -273,9 +295,9 @@ const handlers = {
     if (q.withFacets) {
       const products = new Map();
       const add = (id, name, n) => { const x = products.get(id) || { productId: id, name, qty: 0 }; x.qty += n; products.set(id, x); };
-      const count = (key) => {
+      const count = (keysOf) => {
         const m = new Map();
-        for (const t of inRange) if (t.status === 'completed') m.set(t[key], (m.get(t[key]) || 0) + 1);
+        for (const t of inRange) if (t.status === 'completed') for (const k of new Set(keysOf(t))) m.set(k, (m.get(k) || 0) + 1);
         return [...m].sort().map(([code, n]) => ({ code, count: n }));
       };
       for (const t of inRange) {
@@ -285,7 +307,7 @@ const handlers = {
           for (const c of l.components) add(c.productId, c.name, c.qty * l.qty * n);
         }
       }
-      facets = { products: [...products.values()].sort((a, b) => a.productId - b.productId), payments: count('payment'), channels: count('channel') };
+      facets = { products: [...products.values()].sort((a, b) => a.productId - b.productId), payments: count((t) => partsOf(t).map((p) => p.method)), channels: count((t) => [t.channel]) };
     }
     return {
       items: clone(list.slice(offset, offset + limit)),
@@ -302,7 +324,7 @@ const handlers = {
     const c = compute(draft);
     const before = clone(t);
     Object.assign(t, c, {
-      channel: draft.channel, payment: draft.payment, refNo: draft.refNo.trim(), note: draft.note.trim(),
+      channel: draft.channel, refNo: draft.refNo.trim(), note: draft.note.trim(),
       updatedAt: nowStr(), editCount: t.editCount + 1,
     });
     audit(t, 'update', reason.trim(), before);
@@ -358,14 +380,19 @@ const handlers = {
     };
     for (const r of [...db.boxRules.boxes].sort((a, b) => b.size - a.size)) { boxOf(r.size, 'mixed'); boxOf(r.size, 'plain'); }
     const checkouts = new Map();
+    const byPayment = new Map();
     const hours = new Map();
     let compQty = 0;
     for (const t of ok) {
-      // 結帳方式：外送平台依平台分開
-      const channel = t.payment === 'platform' ? t.channel : '';
-      const ck = `${t.payment}|${channel}`;
-      const c = checkouts.get(ck) || { payment: t.payment, channel, count: 0, amount: 0 };
-      c.count += 1; c.amount += t.total; checkouts.set(ck, c);
+      // 結帳方式與付款方式：多種付款時金額依各方式拆開；外送平台依平台分開
+      for (const part of partsOf(t)) {
+        const channel = part.method === 'platform' ? t.channel : '';
+        const ck = `${part.method}|${channel}`;
+        const c = checkouts.get(ck) || { payment: part.method, channel, count: 0, amount: 0 };
+        c.count += 1; c.amount += part.amount; checkouts.set(ck, c);
+        const b = byPayment.get(part.method) || { key: part.method, count: 0, amount: 0 };
+        b.count += 1; b.amount += part.amount; byPayment.set(part.method, b);
+      }
       // 時段帳
       const hour = Number(t.createdAt.slice(11, 13));
       const hb = hours.get(hour) || { hour, count: 0, itemQty: 0, amount: 0 };
@@ -386,7 +413,7 @@ const handlers = {
     return {
       businessDate: from, endDate: to, txnCount: ok.length, voidedCount: all.length - ok.length,
       itemQty: sum('itemQty'), subtotal: sum('subtotal'), discountTotal: sum('discountTotal'), total: sum('total'),
-      compQty, boxDiscount: sum('boxDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: bucket('payment'),
+      compQty, boxDiscount: sum('boxDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: [...byPayment.values()].sort((a, b) => a.key.localeCompare(b.key)),
       boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || (kindOrder[a.kind] ?? 2) - (kindOrder[b.kind] ?? 2)),
       byCheckout: [...checkouts.values()].sort((a, b) => a.payment.localeCompare(b.payment) || a.channel.localeCompare(b.channel)),
       byHour: [...hours.values()].sort((a, b) => a.hour - b.hour),

@@ -36,3 +36,18 @@ export const COLORS = [
 export const MAX_QTY = 999;
 
 export const label = (list, code) => list.find((x) => x.code === code)?.label ?? code;
+
+/** 一筆交易的付款方式；舊資料沒有拆分時視為單一付款方式付清 */
+export const paymentParts = (t) => (t.payments?.length ? t.payments : [{ method: t.payment, amount: t.total }]);
+
+/**
+ * 付款方式文字。多種付款時：amounts 為 true 寫出各自金額（「百貨禮券／點數 $20、現金 $80」），
+ * 否則只列名稱（「百貨禮券／點數＋現金」）。
+ */
+export function paymentText(t, { amounts = true } = {}) {
+  const parts = paymentParts(t);
+  if (parts.length === 1) return label(PAYMENTS, parts[0].method);
+  return amounts
+    ? parts.map((p) => `${label(PAYMENTS, p.method)} $${p.amount.toLocaleString('en-US')}`).join('、')
+    : parts.map((p) => label(PAYMENTS, p.method)).join('＋');
+}

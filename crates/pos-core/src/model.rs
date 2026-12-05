@@ -273,13 +273,25 @@ pub struct OrderDraft {
     pub packing: Packing,
     /// 銷售方式代碼，例如 `takeout`、`ubereats`、`foodpanda`。
     pub channel: String,
-    /// 付款方式代碼，例如 `cash`、`card`、`mall`。
+    /// 付款方式代碼，例如 `cash`、`card`、`mall`。只用一種付款方式時填這個即可。
+    #[serde(default)]
     pub payment: String,
+    /// 多種付款方式（例如點數折抵 20 + 現金 80）。有填時以這裡為準，各筆合計需等於應收金額。
+    #[serde(default)]
+    pub payments: Vec<PaymentPart>,
     /// 對應的百貨 POS 單號（選填，方便對帳）。
     #[serde(default)]
     pub ref_no: String,
     #[serde(default)]
     pub note: String,
+}
+
+/// 一筆交易中的一種付款方式與金額。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentPart {
+    pub method: String,
+    pub amount: i64,
 }
 
 /// 已計算金額的明細。
@@ -338,7 +350,11 @@ pub struct Transaction {
     pub updated_at: String,
     pub status: TxnStatus,
     pub channel: String,
+    /// 主要付款方式（金額最大的一種）。
     pub payment: String,
+    /// 各付款方式與金額，合計等於應收金額。
+    #[serde(default)]
+    pub payments: Vec<PaymentPart>,
     pub ref_no: String,
     pub note: String,
     pub cashier: String,
@@ -360,6 +376,20 @@ pub struct Transaction {
     pub boxes: Vec<BoxResult>,
     pub void_reason: String,
     pub edit_count: i64,
+}
+
+impl Transaction {
+    /// 各付款方式與金額；舊資料沒有拆分時視為單一付款方式付清。
+    pub fn payment_parts(&self) -> Vec<PaymentPart> {
+        if self.payments.is_empty() {
+            vec![PaymentPart {
+                method: self.payment.clone(),
+                amount: self.total,
+            }]
+        } else {
+            self.payments.clone()
+        }
+    }
 }
 
 /// 交易異動紀錄（建立、修改、刪除、還原）。

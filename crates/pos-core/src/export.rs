@@ -36,6 +36,18 @@ impl ExportLabels {
             .cloned()
             .unwrap_or_else(|| code.to_string())
     }
+    /// 付款方式文字：單一種只寫名稱，多種時寫出各自金額，例如「百貨禮券／點數 $20、現金 $80」。
+    fn payments_text(&self, t: &Transaction) -> String {
+        let parts = t.payment_parts();
+        if parts.len() == 1 {
+            return self.payment(&parts[0].method);
+        }
+        parts
+            .iter()
+            .map(|p| format!("{} ${}", self.payment(&p.method), p.amount))
+            .collect::<Vec<_>>()
+            .join("、")
+    }
 }
 
 /// 一個儲存格。金額為整數（元），折扣以負數表示，加總後就是應收金額。
@@ -435,7 +447,7 @@ pub fn build_report(
                     TxnStatus::Voided => "已刪除",
                 }),
                 text(labels.channel(&t.channel)),
-                text(labels.payment(&t.payment)),
+                text(labels.payments_text(t)),
                 text(items),
                 Cell::Num(t.item_qty),
                 Cell::Money(t.subtotal),
@@ -497,7 +509,7 @@ pub fn build_report(
                 date_of(t),
                 text(time_of(t)),
                 text(labels.channel(&t.channel)),
-                text(labels.payment(&t.payment)),
+                text(labels.payments_text(t)),
                 text(category_of(l.product_id)),
                 text(&l.name),
                 Cell::Money(l.unit_price),
@@ -785,7 +797,7 @@ fn write_workbook(report: &Report) -> XResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{DraftLine, OrderDraft, Packing};
+    use crate::model::{DraftLine, OrderDraft, Packing, PaymentPart};
 
     fn at(d: u32, h: u32) -> NaiveDateTime {
         NaiveDate::from_ymd_opt(2026, 12, d)
@@ -817,6 +829,7 @@ mod tests {
             packing: Packing::default(),
             channel: "takeout".into(),
             payment: payment.into(),
+            payments: vec![],
             ref_no: String::new(),
             note: String::new(),
         }
@@ -848,6 +861,30 @@ mod tests {
         let t = s.checkout(&d, at(3, 16)).unwrap();
         s.void_transaction(t.id, "客人取消", at(3, 17)).unwrap();
         s
+    }
+
+    #[test]
+    fn split_payment_text() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut d = draft(&s, &[("原味糖霜甜甜圈", 2)], "");
+        d.payments = vec![
+            PaymentPart {
+                method: "mall".into(),
+                amount: 20,
+            },
+            PaymentPart {
+                method: "cash".into(),
+                amount: 42 * 2 - 20,
+            },
+        ];
+        let t = s.checkout(&d, at(1, 10)).unwrap();
+        let mut l = labels();
+        l.payments.insert("mall".into(), "點數".into());
+        assert_eq!(l.payments_text(&t), "點數 $20、現金 $64");
+        let one = s
+            .checkout(&draft(&s, &[("原味糖霜甜甜圈", 1)], "card"), at(1, 11))
+            .unwrap();
+        assert_eq!(l.payments_text(&one), "信用卡");
     }
 
     #[test]

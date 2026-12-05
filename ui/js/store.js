@@ -393,7 +393,7 @@ export function loadForEdit(t) {
     ? { mode: 'manual', counts: (t.packing.counts || []).map((c) => ({ ...c })) }
     : { ...AUTO_PACKING };
   state.channel = t.channel;
-  state.editing = { id: t.id, txnNo: t.txnNo, total: t.total, payment: t.payment, refNo: t.refNo, note: t.note };
+  state.editing = { id: t.id, txnNo: t.txnNo, total: t.total, payment: t.payment, payments: t.payments || [], refNo: t.refNo, note: t.note };
   state.selected = state.lines[0]?.uid ?? null;
   emit();
 }

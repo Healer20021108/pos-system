@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::boxes::{self, Unit};
 use crate::error::{PosError, Result};
-use crate::model::{BoxResult, BoxRules, OrderDraft, Packing, TxnLine};
+use crate::model::{BoxResult, BoxRules, OrderDraft, Packing, PaymentPart, TxnLine};
 
 /// 計算盒裝優惠所需的商品資訊。
 #[derive(Debug, Clone, Default)]
@@ -35,6 +35,9 @@ pub struct Computed {
     pub item_qty: i64,
     pub packing: Packing,
     pub boxes: Vec<BoxResult>,
+    /// 主要付款方式（金額最大的一種）。
+    pub payment: String,
+    pub payments: Vec<PaymentPart>,
 }
 
 /// 驗證並計算一筆交易的金額。
@@ -50,7 +53,7 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
     if draft.channel.trim().is_empty() {
         return Err(PosError::invalid("請選擇銷售方式"));
     }
-    if draft.payment.trim().is_empty() {
+    if draft.payment.trim().is_empty() && draft.payments.is_empty() {
         return Err(PosError::invalid("請選擇付款方式"));
     }
 
@@ -156,6 +159,9 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         )));
     }
     let item_qty = lines.iter().map(|l| l.qty).sum();
+    let total = after_lines - draft.order_discount;
+    let payments = split_payments(draft, total)?;
+    let payment = main_payment(&payments);
 
     Ok(Computed {
         lines,
@@ -164,11 +170,61 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         box_discount,
         order_discount: draft.order_discount,
         discount_total: line_discount + box_discount + draft.order_discount,
-        total: after_lines - draft.order_discount,
+        total,
         item_qty,
         packing: draft.packing.clone(),
         boxes: plan.boxes,
+        payment,
+        payments,
     })
+}
+
+/// 整理付款方式：同一種合併、去掉空白；各筆金額需大於 0 且合計等於應收金額。
+fn split_payments(draft: &OrderDraft, total: i64) -> Result<Vec<PaymentPart>> {
+    if draft.payments.is_empty() {
+        return Ok(vec![PaymentPart {
+            method: draft.payment.trim().to_string(),
+            amount: total,
+        }]);
+    }
+    let mut parts: Vec<PaymentPart> = Vec::new();
+    for p in &draft.payments {
+        let method = p.method.trim();
+        if method.is_empty() {
+            return Err(PosError::invalid("請選擇付款方式"));
+        }
+        if p.amount < 0 || (p.amount == 0 && total > 0) {
+            return Err(PosError::invalid("付款金額需大於 0"));
+        }
+        match parts.iter_mut().find(|x| x.method == method) {
+            Some(x) => x.amount += p.amount,
+            None => parts.push(PaymentPart {
+                method: method.to_string(),
+                amount: p.amount,
+            }),
+        }
+    }
+    let paid: i64 = parts.iter().map(|p| p.amount).sum();
+    if paid != total {
+        return Err(PosError::invalid(format!(
+            "付款金額合計 {paid} 元與應收金額 {total} 元不符"
+        )));
+    }
+    if total == 0 {
+        parts.truncate(1);
+    }
+    Ok(parts)
+}
+
+/// 金額最大的付款方式（相同時取先輸入的）。
+pub fn main_payment(parts: &[PaymentPart]) -> String {
+    let mut best: Option<&PaymentPart> = None;
+    for p in parts {
+        if best.is_none_or(|b| p.amount > b.amount) {
+            best = Some(p);
+        }
+    }
+    best.map(|p| p.method.clone()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -196,6 +252,7 @@ mod tests {
             packing: Packing::default(),
             channel: "takeout".into(),
             payment: "cash".into(),
+            payments: vec![],
             ref_no: String::new(),
             note: String::new(),
         }
@@ -294,6 +351,51 @@ mod tests {
         let mut d = draft(vec![line(50, 1)]);
         d.channel = " ".into();
         assert!(compute(&d, &PricingContext::default()).is_err());
+    }
+
+    #[test]
+    fn split_payments_must_match_total() {
+        let pay = |m: &str, a: i64| PaymentPart {
+            method: m.into(),
+            amount: a,
+        };
+        let mut d = draft(vec![line(50, 2)]); // 100
+        let c = compute(&d, &PricingContext::default()).unwrap();
+        assert_eq!(c.payments, vec![pay("cash", 100)]);
+        assert_eq!(c.payment, "cash");
+
+        // 點數 20 + 現金 80；同一種合併；主要付款方式為金額最大者
+        d.payment = String::new();
+        d.payments = vec![pay("mall", 20), pay("cash", 50), pay(" cash ", 30)];
+        let c = compute(&d, &PricingContext::default()).unwrap();
+        assert_eq!(c.payments, vec![pay("mall", 20), pay("cash", 80)]);
+        assert_eq!(c.payment, "cash");
+
+        // 合計不符、金額為 0 或負數、沒填付款方式 → 錯誤
+        d.payments = vec![pay("mall", 20), pay("cash", 70)];
+        assert!(compute(&d, &PricingContext::default()).is_err());
+        d.payments = vec![pay("mall", 0), pay("cash", 100)];
+        assert!(compute(&d, &PricingContext::default()).is_err());
+        d.payments = vec![pay("mall", -10), pay("cash", 110)];
+        assert!(compute(&d, &PricingContext::default()).is_err());
+        d.payments = vec![pay(" ", 100)];
+        assert!(compute(&d, &PricingContext::default()).is_err());
+        d.payments = vec![];
+        assert!(compute(&d, &PricingContext::default()).is_err());
+
+        // 全部招待（應收 0）
+        let mut comp = line(50, 1);
+        comp.is_comp = true;
+        let mut d = draft(vec![comp]);
+        assert_eq!(
+            compute(&d, &PricingContext::default()).unwrap().payments,
+            vec![pay("cash", 0)]
+        );
+        d.payments = vec![pay("card", 0)];
+        assert_eq!(
+            compute(&d, &PricingContext::default()).unwrap().payment,
+            "card"
+        );
     }
 
     #[test]
