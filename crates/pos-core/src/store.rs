@@ -428,7 +428,7 @@ impl Store {
                 .optional()?;
             if let Some(old) = old.filter(|o| seed::is_locked_name(o) && o != name) {
                 return Err(PosError::invalid(format!(
-                    "「{old}」是門市原有的甜甜圈，品名不能修改"
+                    "「{old}」是門市原有的商品，品名不能修改"
                 )));
             }
         }
@@ -1717,8 +1717,12 @@ mod tests {
             .filter(|p| p.name_locked)
             .map(|p| p.name.as_str())
             .collect();
-        let donuts: Vec<&str> = seed::DONUTS.iter().map(|&(n, _)| n).collect();
-        assert_eq!(locked, donuts);
+        let fixed: Vec<&str> = [seed::DONUTS, seed::SHELLS, seed::CAKES]
+            .concat()
+            .iter()
+            .map(|&(n, _)| n)
+            .collect();
+        assert_eq!(locked, fixed);
         let input = |p: &Product| ProductInput {
             id: Some(p.id),
             category_id: p.category_id,
@@ -1748,15 +1752,18 @@ mod tests {
         let saved = s.save_product(&x).unwrap();
         assert_eq!((saved.price, saved.short_name.as_str()), (50, "抹"));
         assert!(saved.name_locked);
-        // 非甜甜圈仍可改名
-        let shell = products
-            .iter()
-            .find(|p| p.name == "微笑檸檬夾心貝")
-            .unwrap();
-        let mut x = input(shell);
-        x.name = "檸檬夾心貝".into();
+        // 夾心貝、蛋糕也鎖住
+        for n in ["微笑檸檬夾心貝", "靜岡抹茶蛋糕"] {
+            let mut x = input(products.iter().find(|p| p.name == n).unwrap());
+            x.name = "改名".into();
+            assert!(s.save_product(&x).is_err(), "{n}");
+        }
+        // 其他商品（期間限定、飲品、自己新增的）仍可改名
+        let limited = products.iter().find(|p| p.name == "焦糖麋鹿").unwrap();
+        let mut x = input(limited);
+        x.name = "焦糖小鹿".into();
         let saved = s.save_product(&x).unwrap();
-        assert_eq!(saved.name, "檸檬夾心貝");
+        assert_eq!(saved.name, "焦糖小鹿");
         assert!(!saved.name_locked);
     }
 

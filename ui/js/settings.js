@@ -78,7 +78,7 @@ export function openSettings({ reload }) {
     // 門市原有的甜甜圈品名固定（後端同樣會拒絕修改）
     const name = h('input', {
       class: 'input', value: p.name, maxlength: 30, oninput: markDirty,
-      disabled: !!p.nameLocked, title: p.nameLocked ? '門市原有的甜甜圈，品名不能修改' : null,
+      disabled: !!p.nameLocked, title: p.nameLocked ? '門市原有的商品，品名不能修改' : null,
     });
     const price = h('input', { class: 'input', value: String(p.price), inputmode: 'numeric', maxlength: 7, oninput: markDirty });
     const sort = h('input', { class: 'input', value: String(p.sortOrder), inputmode: 'numeric', maxlength: 5, oninput: markDirty });

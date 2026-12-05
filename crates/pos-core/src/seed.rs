@@ -78,14 +78,13 @@ pub(crate) fn insert_sample_catalog(store: &mut Store) -> Result<()> {
     }
 
     // 夾心貝
-    for name in ["微笑檸檬夾心貝", "紐約起士夾心貝", "糖霜草莓夾心貝"] {
-        add(shell, name, 57, false, "", vec![])?;
+    for &(name, price) in SHELLS {
+        add(shell, name, price, false, "", vec![])?;
     }
 
     // 蛋糕
-    add(cake, "香草糖霜蛋糕", 47, false, "", vec![])?;
-    for name in ["醇黑巧克力糖霜蛋糕", "核桃巧克力蛋糕", "靜岡抹茶蛋糕"] {
-        add(cake, name, 57, false, "", vec![])?;
+    for &(name, price) in CAKES {
+        add(cake, name, price, false, "", vec![])?;
     }
 
     // 期間限定
@@ -171,7 +170,7 @@ pub(crate) fn insert_sample_catalog(store: &mut Store) -> Result<()> {
 /// 唯一可裝「全原味盒」的商品（原味由程式固定，設定畫面不能更改）。
 pub const PLAIN_DONUT: &str = "原味糖霜甜甜圈";
 
-/// 門市原有的甜甜圈與預設售價。這些品名固定，設定畫面不能修改（盒裝規則與報表都依品名辨識）。
+/// 門市原有的甜甜圈與預設售價。甜甜圈、夾心貝、蛋糕的品名固定，設定畫面不能修改。
 pub const DONUTS: &[(&str, i64)] = &[
     (PLAIN_DONUT, 42),
     ("繽紛巧克力甜甜圈", 47),
@@ -187,9 +186,26 @@ pub const DONUTS: &[(&str, i64)] = &[
     ("榛果脆脆甜甜圈", 57),
 ];
 
-/// 品名是否固定不能修改
+/// 門市原有的夾心貝與預設售價（品名固定）。
+pub const SHELLS: &[(&str, i64)] = &[
+    ("微笑檸檬夾心貝", 57),
+    ("紐約起士夾心貝", 57),
+    ("糖霜草莓夾心貝", 57),
+];
+
+/// 門市原有的蛋糕與預設售價（品名固定）。
+pub const CAKES: &[(&str, i64)] = &[
+    ("香草糖霜蛋糕", 47),
+    ("醇黑巧克力糖霜蛋糕", 57),
+    ("核桃巧克力蛋糕", 57),
+    ("靜岡抹茶蛋糕", 57),
+];
+
+/// 品名是否固定不能修改（門市原有的甜甜圈、夾心貝、蛋糕）
 pub fn is_locked_name(name: &str) -> bool {
-    DONUTS.iter().any(|&(n, _)| n == name)
+    [DONUTS, SHELLS, CAKES]
+        .iter()
+        .any(|list| list.iter().any(|&(n, _)| n == name))
 }
 
 pub const SHORT_NAMES: &[(&str, &str)] = &[

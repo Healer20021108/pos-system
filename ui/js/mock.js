@@ -23,7 +23,10 @@ const DONUTS = [
   ['巧克力糖霜甜甜圈', 47], ['肉桂糖甜甜圈', 47], ['可可餅乾甜甜圈', 57], ['榛果脆脆甜甜圈', 57],
 ];
 const PLAIN_DONUT = DONUTS[0][0];
-const isLockedName = (name) => DONUTS.some(([n]) => n === name);
+/** 門市原有的夾心貝、蛋糕（與 Rust 端 seed::SHELLS／CAKES 相同）：品名同樣固定 */
+const SHELLS = [['微笑檸檬夾心貝', 57], ['紐約起士夾心貝', 57], ['糖霜草莓夾心貝', 57]];
+const CAKES = [['香草糖霜蛋糕', 47], ['醇黑巧克力糖霜蛋糕', 57], ['核桃巧克力蛋糕', 57], ['靜岡抹茶蛋糕', 57]];
+const isLockedName = (name) => [...DONUTS, ...SHELLS, ...CAKES].some(([n]) => n === name);
 
 /** 與 Rust 端 crates/pos-core/src/seed.rs 相同的門市菜單 */
 function seed() {
@@ -35,9 +38,8 @@ function seed() {
   const hotIced = (m, l) => [['熱', 'M', m], ['熱', 'L', l], ['冰', 'M', m], ['冰', 'L', l]];
   const rows = [
     ...DONUTS.map(([n, price]) => [donut, n, price, n === PLAIN_DONUT]),
-    ...['微笑檸檬夾心貝', '紐約起士夾心貝', '糖霜草莓夾心貝'].map((n) => [shell, n, 57]),
-    [cake, '香草糖霜蛋糕', 47],
-    ...['醇黑巧克力糖霜蛋糕', '核桃巧克力蛋糕', '靜岡抹茶蛋糕'].map((n) => [cake, n, 57]),
+    ...SHELLS.map(([n, price]) => [shell, n, price]),
+    ...CAKES.map(([n, price]) => [cake, n, price]),
     ...['巧克力雪人', '莓好聖誕老人', '焦糖麋鹿', '開心果聖誕樹'].map((n) => [limited, n, 60]),
     [drink, '美式咖啡', 0, false, '咖啡', hotIced(75, 90)],
     [drink, '拿鐵', 0, false, '咖啡', hotIced(95, 110)],
@@ -218,7 +220,7 @@ const handlers = {
       const i = db.products.findIndex((x) => x.id === input.id);
       if (i < 0) fail('找不到此商品');
       const old = db.products[i].name;
-      if (isLockedName(old) && old !== name) fail(`「${old}」是門市原有的甜甜圈，品名不能修改`);
+      if (isLockedName(old) && old !== name) fail(`「${old}」是門市原有的商品，品名不能修改`);
       p.isPlain = !!db.products[i].isPlain; // 原味由程式固定，修改商品時保留
       db.products[i] = p;
     } else {
