@@ -77,6 +77,8 @@ function load() {
   // 舊版試用資料沒有簡稱：名稱相符的商品補上預設簡稱（與 Rust 端升級相同）
   for (const p of d.products) if (p.shortName == null) p.shortName = SHORT_NAMES[p.name] || '';
   d.settings.shortNames = !!d.settings.shortNames;
+  // 原味由程式固定（與 Rust 端升級相同）：不小心取消過的補回
+  if (!d.products.some((p) => p.isPlain)) for (const p of d.products) if (p.name === '原味糖霜甜甜圈') p.isPlain = true;
   return d;
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
@@ -202,12 +204,13 @@ const handlers = {
     if ([...shortName].length > 6) fail('簡稱最多 6 個字');
     const p = {
       ...input, name, comboCategoryIds: input.comboSize > 0 ? input.comboCategoryIds : [],
-      isPlain: !!input.isPlain, group: (input.group || '').trim(), variants, shortName,
+      isPlain: false, group: (input.group || '').trim(), variants, shortName,
       price: variants.length ? Math.min(...variants.map((v) => v.price)) : input.price,
     };
     if (input.id) {
       const i = db.products.findIndex((x) => x.id === input.id);
       if (i < 0) fail('找不到此商品');
+      p.isPlain = !!db.products[i].isPlain; // 原味由程式固定，修改商品時保留
       db.products[i] = p;
     } else {
       p.id = nextId();

@@ -65,7 +65,7 @@ export function openSettings({ reload }) {
     const addBtn = btn('＋ 新增商品', 'btn-blue btn-sm', () => choose({
       id: null, name: '', price: 0, categoryId: ui.filterCat ?? cats()[0]?.id, color: null,
       sortOrder: (prods().at(-1)?.sortOrder ?? 0) + 1, active: true, comboSize: 0, comboCategoryIds: [],
-      isPlain: false, group: '', variants: [], shortName: '',
+      group: '', variants: [], shortName: '',
     }));
     return h('div', { class: 'settings' },
       h('div', { class: 'settings-list' }, h('div', { class: 'list-head' }, filter, addBtn), table),
@@ -82,7 +82,6 @@ export function openSettings({ reload }) {
     const group = h('input', { class: 'input', value: p.group || '', maxlength: 20, placeholder: '選填，例如：咖啡、茶類', oninput: markDirty });
     const shortName = h('input', { class: 'input', value: p.shortName || '', maxlength: 6, placeholder: '選填，例如：繽巧', oninput: markDirty });
     const active = h('input', { type: 'checkbox', checked: p.active, onchange: markDirty });
-    const isPlain = h('input', { type: 'checkbox', checked: !!p.isPlain, onchange: markDirty });
     const catSeg = h('div', { class: 'seg' });
     const colorBox = h('div', { class: 'swatches' });
     const variantBox = h('div');
@@ -132,7 +131,7 @@ export function openSettings({ reload }) {
         const saved = await api.saveProduct({
           id: p.id, categoryId: p.categoryId, name: name.value.trim(), price: variants.length ? 0 : priceN, color: p.color,
           sortOrder: sortN, active: active.checked, comboSize: p.comboSize || 0, comboCategoryIds: p.comboCategoryIds || [],
-          isPlain: isPlain.checked, group: group.value.trim(), variants, shortName: shortName.value.trim(),
+          group: group.value.trim(), variants, shortName: shortName.value.trim(),
         });
         ui.dirty = false;
         await reload();
@@ -155,7 +154,6 @@ export function openSettings({ reload }) {
       h('div', { class: 'field' }, h('div', { class: 'field-label' }, '按鍵顏色'), colorBox),
       h('div', { class: 'field' }, h('div', { class: 'field-label' }, '規格（溫度／大小）'), variantBox),
       h('div', { class: 'field' },
-        h('label', { class: 'switch' }, isPlain, '原味（全原味盒適用；在綜合盒中視同基準價）'),
         h('label', { class: 'switch' }, active, '使用中（取消勾選＝停用，點單區不顯示）')),
       err,
       h('div', { style: { display: 'flex', gap: '10px', justifyContent: 'flex-end' } },

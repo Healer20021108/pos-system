@@ -103,6 +103,11 @@ ALTER TABLE transactions ADD COLUMN boxes_json TEXT NOT NULL DEFAULT '[]';
     r#"
 ALTER TABLE products ADD COLUMN short_name TEXT NOT NULL DEFAULT '';
 "#,
+    // 原味改由程式固定：舊版若在設定中不小心取消了原味，升級時補回
+    r#"
+UPDATE products SET is_plain = 1
+ WHERE name = '原味糖霜甜甜圈' AND NOT EXISTS (SELECT 1 FROM products WHERE is_plain = 1);
+"#,
 ];
 
 pub struct Store {
@@ -475,8 +480,8 @@ impl Store {
             Some(id) => {
                 let n = self.conn.execute(
                     "UPDATE products SET category_id=?2, name=?3, price=?4, color=?5, sort_order=?6,
-                     active=?7, combo_size=?8, combo_category_ids=?9, is_plain=?10, group_name=?11,
-                     variants_json=?12, short_name=?13 WHERE id=?1",
+                     active=?7, combo_size=?8, combo_category_ids=?9, group_name=?10,
+                     variants_json=?11, short_name=?12 WHERE id=?1",
                     params![
                         id,
                         p.category_id,
@@ -487,7 +492,6 @@ impl Store {
                         p.active,
                         p.combo_size,
                         combo_ids,
-                        p.is_plain,
                         group,
                         variants_json,
                         short_name
@@ -1644,6 +1648,50 @@ mod tests {
             .unwrap();
         s.fill_default_short_names().unwrap();
         assert_eq!(short(&s, "花生糖霜甜甜圈"), "自己取");
+    }
+
+    #[test]
+    fn plain_flag_is_fixed_in_code() {
+        let mut s = Store::open_in_memory().unwrap();
+        let plain_names = |s: &Store| -> Vec<String> {
+            s.catalog()
+                .unwrap()
+                .products
+                .into_iter()
+                .filter(|p| p.is_plain)
+                .map(|p| p.name)
+                .collect()
+        };
+        assert_eq!(plain_names(&s), ["原味糖霜甜甜圈"]);
+        // 前端送來的 isPlain 一律忽略：修改時保留原本設定，新增時不是原味
+        let input = |p: &Product, plain: bool| -> ProductInput {
+            serde_json::from_value(serde_json::json!({
+                "id": p.id, "categoryId": p.category_id, "name": p.name, "price": p.price,
+                "color": null, "sortOrder": p.sort_order, "active": true, "comboSize": 0,
+                "comboCategoryIds": [], "isPlain": plain, "group": p.group,
+                "variants": [], "shortName": p.short_name,
+            }))
+            .unwrap()
+        };
+        let products = s.catalog().unwrap().products;
+        let plain = products.iter().find(|p| p.is_plain).unwrap();
+        let other = products.iter().find(|p| p.name == "抹茶甜甜圈").unwrap();
+        s.save_product(&input(plain, false)).unwrap();
+        s.save_product(&input(other, true)).unwrap();
+        let mut new = input(other, true);
+        new.id = None;
+        new.name = "新口味甜甜圈".into();
+        new.short_name = String::new();
+        s.save_product(&new).unwrap();
+        assert_eq!(plain_names(&s), ["原味糖霜甜甜圈"]);
+
+        // 舊版在設定中取消過原味：升級時補回
+        s.conn
+            .execute_batch("UPDATE products SET is_plain = 0")
+            .unwrap();
+        s.conn.pragma_update(None, "user_version", 3).unwrap();
+        let s = Store::init(s.conn).unwrap();
+        assert_eq!(plain_names(&s), ["原味糖霜甜甜圈"]);
     }
 
     #[test]

@@ -110,7 +110,9 @@ pub struct ProductInput {
     pub active: bool,
     pub combo_size: i64,
     pub combo_category_ids: Vec<i64>,
-    #[serde(default)]
+    /// 原味（可裝全原味盒）只由程式設定（範例商品的「原味糖霜甜甜圈」），
+    /// 前端送來的值一律忽略，修改商品時也保留原本的設定，避免不小心關掉。
+    #[serde(skip)]
     pub is_plain: bool,
     #[serde(default)]
     pub group: String,
