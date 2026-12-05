@@ -129,12 +129,12 @@ export function openDiscountDialog() {
     render();
   }
 
-  const clearBtn = btn('清除折扣', 'btn-sm', () => apply(null));
+  const clearBtn = btn('清除折扣', '', () => apply(null));
   m = openModal({
     title: '折扣',
     size: 'lg',
     body: content,
-    actions: [clearBtn, h('div', { style: { flex: 1 } }), btn('取消', '', () => m.close(false)), okBtn],
+    actions: [clearBtn, btn('取消', '', () => m.close(false)), okBtn],
     onEnter: submit,
     onKey: (e) => {
       if (/^\d$/.test(e.key)) { press(e.key); return true; }
