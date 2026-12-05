@@ -479,42 +479,100 @@ select.input { padding: 0 8px; }
 .pay-cell.grand { background: var(--primary); color: #fff; text-align: right; }
 .pay-cell.grand span { color: var(--faint); }
 .pay-cell.grand b { font-size: 32px; font-weight: 700; }
-/* 左：輸入金額的數字鍵；右：付款方式與付款明細 */
-.pay-grid { display: grid; grid-template-columns: 280px 1fr; gap: 20px; align-items: start; }
-.pay-pad { display: flex; flex-direction: column; gap: 8px; }
-.pay-typed { min-height: 56px; font-size: 30px; }
-.pay-typed.empty::before { content: '輸入金額'; font-size: 16px; font-weight: 500; color: var(--faint); line-height: 40px; }
-.pay-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.pay-methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* 結帳：滿版頁面，三欄——左：交易內容；中：輸入金額；右：應收、付款方式、付款明細與確認。
+   付款明細多時只在明細區捲動，確認按鈕位置固定 */
+.modal.pay-modal {
+  width: 100vw; height: 100vh; max-width: none; max-height: none; border-radius: 0; box-shadow: none; animation: none;
+}
+.pay-modal .modal-head { padding: 14px 24px 6px; }
+.pay-modal .modal-body { display: flex; overflow: hidden; padding: 8px 24px 20px; }
+.pay-screen {
+  flex: 1; min-width: 0; display: grid; gap: 24px;
+  grid-template-columns: minmax(240px, 1fr) minmax(270px, 330px) minmax(340px, 1.25fr);
+}
+.pay-screen.fixed { grid-template-columns: minmax(240px, 1fr) minmax(270px, 1fr) minmax(340px, 1.25fr); }
+.pay-screen > section { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+.pay-col-head {
+  flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 13px; font-weight: 600; color: var(--text-2);
+}
+.pay-col-head span { font-size: 12px; font-weight: 400; color: var(--muted); text-align: right; }
+
+/* 左：交易內容 */
+.pay-order { padding-right: 24px; border-right: 1px solid var(--border); }
+.po-lines { flex: 1; min-height: 0; overflow-y: auto; }
+.po-line {
+  display: grid; grid-template-columns: 1fr auto 72px; align-items: baseline; gap: 10px;
+  padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 15px;
+}
+.po-name { min-width: 0; }
+.po-name small { display: block; font-size: 12px; color: var(--muted); }
+.po-name .badge { margin-left: 6px; }
+.po-qty { color: var(--muted); font-variant-numeric: tabular-nums; }
+.po-line b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.po-sums { flex: none; display: flex; flex-direction: column; gap: 2px; padding-top: 6px; }
+.po-sum { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; color: var(--muted); padding: 2px 0; }
+.po-sum b { font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.po-sum.neg b { color: var(--danger); }
+.po-sum.po-total { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 16px; color: var(--text); font-weight: 600; }
+.po-sum.po-total b { font-size: 20px; color: var(--text); }
+
+/* 中：輸入金額 */
+.pay-typed { flex: none; min-height: 64px; font-size: 34px; }
+.pay-typed.empty::before { content: '—'; font-size: 22px; font-weight: 500; color: var(--faint); line-height: 46px; }
+.pay-quick { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pay-quick button {
+  height: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+  font-size: 16px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums;
+}
+.pay-quick button:active { background: var(--surface-2); transform: translateY(1px); }
+.pay-pad .mini-pad { flex: none; grid-auto-rows: clamp(48px, 8vh, 72px); gap: 8px; }
+.pay-pad .mini-pad button { height: auto; font-size: 24px; }
+.pay-modal .pay-reason { flex: none; margin-top: 6px; gap: 6px; }
+.pay-hint { flex: none; margin-top: -4px; }
+
+/* 右：應收、付款方式、明細、確認 */
+.pay-side .pay-cell.grand { flex: none; display: flex; align-items: baseline; justify-content: space-between; padding: 14px 18px; }
+.pay-side .pay-cell.grand span { font-size: 14px; }
+.pay-side .pay-cell.grand b { font-size: 40px; line-height: 1.1; }
+.pay-methods { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .pay-method {
-  height: 56px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
-  font-size: 16px; font-weight: 600; color: var(--text-2);
+  height: clamp(52px, 8.5vh, 72px); padding: 0 8px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface);
+  font-size: 18px; font-weight: 600; color: var(--text-2);
 }
 .pay-method:active { transform: translateY(1px); background: var(--surface-2); }
 .pay-method.used { border-color: var(--text); box-shadow: inset 0 0 0 1px var(--text); color: var(--text); }
-.pay-list { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 12px; }
-.pay-list-head { font-size: 12px; color: var(--muted); padding: 4px 0; }
+.pay-list {
+  flex: 1; min-height: 120px; display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 14px 8px;
+}
+.pay-list-head { flex: none; font-size: 12px; color: var(--muted); padding: 4px 0; }
+.pay-rows { flex: 1; min-height: 0; overflow-y: auto; }
 .pay-row {
-  display: grid; grid-template-columns: 1fr auto 32px; align-items: center; gap: 8px;
-  min-height: 40px; border-top: 1px solid var(--border); font-size: 16px;
+  display: grid; grid-template-columns: 1fr auto 36px; align-items: center; gap: 8px;
+  min-height: 46px; border-top: 1px solid var(--border); font-size: 18px;
 }
-.pay-row b { font-size: 18px; font-variant-numeric: tabular-nums; }
-.pay-status {
-  display: grid; grid-template-columns: 1fr auto 32px; align-items: center; gap: 8px;
-  min-height: 40px; border-top: 1px solid var(--border); color: var(--danger); font-weight: 600;
-}
-.pay-status b { font-size: 18px; font-variant-numeric: tabular-nums; }
-.pay-status.done { color: var(--ok); }
+.pay-row b { font-size: 20px; font-variant-numeric: tabular-nums; }
 .pay-del {
-  width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 8px;
   background: transparent; color: var(--muted);
 }
 .pay-del:active { background: var(--surface-2); color: var(--danger); }
+.pay-status {
+  flex: none; display: grid; grid-template-columns: 1fr auto 36px; align-items: center; gap: 8px;
+  min-height: 48px; border-top: 2px solid var(--border); color: var(--danger); font-size: 18px; font-weight: 600;
+}
+.pay-status b { font-size: 22px; font-variant-numeric: tabular-nums; }
+.pay-status.done { color: var(--ok); }
 .pay-change {
-  display: flex; justify-content: space-between; align-items: baseline; padding: 8px 40px 4px 0;
+  flex: none; display: flex; justify-content: space-between; align-items: baseline; padding: 8px 44px 2px 0;
   border-top: 1px dashed var(--border); color: var(--ok); font-weight: 600;
 }
-.pay-change b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.pay-change b { font-size: 22px; font-variant-numeric: tabular-nums; }
+.pay-actions.modal-foot { flex: none; padding: 0; flex-wrap: wrap; }
+.pay-actions .error-text { flex: 1 1 100%; min-height: 20px; text-align: right; }
+.pay-actions .btn { height: 56px; font-size: 17px; }
+.pay-actions .btn-primary, .pay-actions .btn-warn { flex: 1; }
 .pay-fixed { padding: 16px; border-radius: var(--radius); background: var(--surface-2); font-size: 17px; font-weight: 600; }
 .pay-fixed .help { margin-top: 4px; font-weight: 400; }
 
