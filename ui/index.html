@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>POS 門市紀錄系統</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <!-- 頂端列 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">POS</span>
+        <div class="brand-text">
+          <b id="store-name">—</b>
+          <span class="brand-meta">機號 <span id="pos-no">—</span> · <span id="cashier">—</span></span>
+        </div>
+        <span id="demo-badge" class="pill pill-warn" hidden>瀏覽器試用模式</span>
+        <!-- 掛單提醒：提醒日期到了（或已過）的掛單，點了開啟提單清單 -->
+        <button class="remind-pill" id="remind-pill" hidden><i data-icon="bell" data-size="16"></i><span id="remind-text"></span></button>
+      </div>
+      <div class="topbar-right">
+        <div class="status">
+          <div class="status-item"><span>今日</span><b id="status-today">—</b></div>
+          <div class="status-item" id="status-last-wrap" hidden><span>上一筆</span><b id="status-last"></b></div>
+          <div class="status-item status-clock"><span id="clock-date">—</span><b id="clock">—</b></div>
+        </div>
+        <nav class="topnav">
+          <button class="ghost" id="fn-history" title="交易紀錄（F2）"><i data-icon="receipt"></i><span>交易紀錄</span></button>
+          <button class="ghost" id="btn-report" title="報表"><i data-icon="chart"></i><span>報表</span></button>
+          <button class="ghost" id="btn-settings" title="設定"><i data-icon="settings"></i><span>設定</span></button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- 訂單 -->
+      <aside class="order">
+        <div id="edit-banner" class="edit-banner" hidden>
+          <i data-icon="pencil" data-size="18"></i>
+          <span>修改交易 <b id="edit-txn-no"></b>（原應收 <b id="edit-orig-total"></b>）</span>
+          <button class="link" id="btn-cancel-edit">取消修改</button>
+        </div>
+        <div class="order-head">
+          <div class="segmented" id="channels" role="radiogroup" aria-label="銷售方式"></div>
+        </div>
+
+        <div class="order-lines" id="cart-wrap">
+          <table class="cart-table" id="cart-table" hidden>
+            <colgroup><col><col class="col-qty"><col class="col-unit"><col class="col-amt"></colgroup>
+            <thead><tr><th>品名</th><th class="num">數量</th><th class="num">單價</th><th class="num">金額</th></tr></thead>
+            <tbody id="cart-body"></tbody>
+          </table>
+          <div class="cart-empty" id="cart-empty">
+            <span class="cart-empty-icon"><i data-icon="bag" data-size="28"></i></span>
+            <div class="cart-empty-title">點選商品開始點單</div>
+            <div class="cart-empty-hint">甜甜圈一顆一顆點即可，系統會自動套用最優惠的盒裝價格</div>
+          </div>
+        </div>
+
+        <div class="order-foot">
+          <div class="summary" id="summary">
+            <div class="sum-row" id="sum-sub" hidden><span>小計</span><span id="t-sub">$0</span></div>
+            <div id="sum-discounts"></div>
+            <button class="sum-row packing-tag" id="packing-tag" hidden></button>
+          </div>
+
+          <div class="keypad">
+            <div class="num-display" id="num-display">
+              <span class="num-hint" id="num-hint"></span>
+              <span class="num-value" id="num-value"></span>
+            </div>
+            <!-- 數字鍵（左三欄）＋選取品項的功能鍵（右欄） -->
+            <div class="num-keys" id="num-keys">
+              <button class="nk" data-k="7">7</button><button class="nk" data-k="8">8</button><button class="nk" data-k="9">9</button>
+              <button class="fn-key" id="fn-qty" title="先輸入數字再按＝改為該數量；沒輸入數字時開啟數量視窗（*）"><span>數量</span></button>
+              <button class="nk" data-k="4">4</button><button class="nk" data-k="5">5</button><button class="nk" data-k="6">6</button>
+              <button class="fn-key" id="fn-discount" title="先輸入折數再按＝選取品項打折；沒輸入數字時開啟折扣視窗（/）"><span>折扣</span></button>
+              <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button>
+              <button class="fn-key" id="fn-comp" title="把選取品項設為招待（金額 0）"><span>招待</span></button>
+              <button class="nk" data-k="0">0</button><button class="nk nk-fn" data-k="clear" title="清除輸入的數字（Esc）">C</button><button class="nk nk-fn" data-k="back" title="倒退（Backspace）" aria-label="倒退"><i data-icon="arrowLeft" data-size="24"></i></button>
+              <button class="fn-key danger" id="fn-remove" title="移除選取品項（Delete）"><span>移除</span></button>
+            </div>
+          </div>
+
+          <!-- 與上方數字鍵同樣四欄對齊：更多｜清除｜裝盒｜結帳 -->
+          <div class="order-actions">
+            <div class="more-wrap">
+              <button class="btn-quiet" id="fn-more" title="更多功能（掛單、提單）" aria-haspopup="menu" aria-expanded="false">
+                <span>更多</span><b class="more-badge" id="held-badge" hidden></b>
+              </button>
+              <div class="more-menu" id="more-menu" role="menu" hidden>
+                <button class="more-item" role="menuitem" id="fn-hold"><b>掛單</b><small>暫存目前的交易，先服務下一位</small></button>
+                <button class="more-item" role="menuitem" id="fn-recall"><b>提單</b><small id="recall-hint"></small></button>
+              </div>
+            </div>
+            <button class="btn-quiet" id="fn-clear" title="清除目前交易"><span>清除</span></button>
+            <button class="btn-quiet" id="fn-box" title="自動盒裝優惠；客人要求特定裝法時調整盒數"><span>裝盒</span></button>
+            <button class="btn-checkout" id="fn-checkout">
+              <span id="checkout-label">結帳</span>
+              <span class="checkout-amount" id="t-total">$0</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 點單區 -->
+      <section class="catalog">
+        <nav class="categories" id="categories" aria-label="分類"></nav>
+        <div class="products" id="products"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

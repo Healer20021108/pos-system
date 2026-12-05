@@ -1,0 +1,7 @@
+/target
+/node_modules
+/src-tauri/gen/schemas
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.DS_Store
