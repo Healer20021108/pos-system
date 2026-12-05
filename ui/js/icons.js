@@ -19,6 +19,7 @@ const PATHS = {
   alert: ['M12 3 2 20h20z', 'M12 10v4', 'M12 17h.01'],
   check: ['M5 12.5l4.5 4.5L19 7'],
   search: ['C11 11 6.5', 'M16 16l4.5 4.5'],
+  arrowLeft: ['M20 12H5', 'M11 6l-6 6 6 6'],
   chevronRight: ['M9 6l6 6-6 6'],
   chevronLeft: ['M15 6l-6 6 6 6'],
   chevronDown: ['M6 9l6 6 6-6'],

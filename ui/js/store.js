@@ -6,6 +6,9 @@ import { uid } from './util.js';
 import { computeCart, AUTO_PACKING } from './calc.js';
 
 const CART_KEY = 'pos-cart-v1';
+const HELD_KEY = 'pos-held-v1';
+/** 最多可同時掛幾張單 */
+export const MAX_HELD = 20;
 
 export const state = {
   settings: { storeName: '', posNo: '', cashier: '' },
@@ -256,6 +259,81 @@ export function resetCart() {
   state.editing = null;
   state.channel = CHANNELS[0].code;
   emit();
+}
+
+// ───────── 掛單／提單 ─────────
+// 掛起的交易存在 localStorage（與未結帳的購物車相同），程式重開後仍在。
+
+/** 目前掛著的單，依掛單先後排列 */
+export function heldOrders() {
+  try {
+    const list = JSON.parse(localStorage.getItem(HELD_KEY));
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHeld(list) {
+  if (list.length) localStorage.setItem(HELD_KEY, JSON.stringify(list));
+  else localStorage.removeItem(HELD_KEY);
+}
+
+/** 掛單：暫存目前的交易並清空購物車。成功回傳掛起的單，失敗回傳錯誤訊息字串。 */
+export function holdCart() {
+  if (state.editing) return '修改交易時不能掛單，請先儲存或取消修改';
+  if (!state.lines.length) return '目前沒有品項可以掛單';
+  const list = heldOrders();
+  if (list.length >= MAX_HELD) return `最多只能掛 ${MAX_HELD} 張單，請先提單或刪除不要的掛單`;
+  const order = {
+    id: uid(),
+    no: Math.max(0, ...list.map((x) => x.no || 0)) + 1, // 全部提完後從 1 重新編號
+    at: new Date().toISOString(),
+    lines: state.lines,
+    orderDiscount: state.orderDiscount,
+    packing: state.packing,
+    channel: state.channel,
+  };
+  saveHeld([...list, order]);
+  resetCart();
+  return order;
+}
+
+/** 從掛單清單取出（並移除）一張單 */
+export function takeHeld(id) {
+  const list = heldOrders();
+  const i = list.findIndex((x) => x.id === id);
+  if (i < 0) return null;
+  const [order] = list.splice(i, 1);
+  saveHeld(list);
+  return order;
+}
+
+/** 刪除掛單（不載入） */
+export function deleteHeld(id) {
+  takeHeld(id);
+  emit();
+}
+
+/** 把取出的掛單載入購物車（目前的購物車需已清空或已掛單） */
+export function loadHeld(order) {
+  Object.assign(state, {
+    lines: order.lines || [],
+    orderDiscount: order.orderDiscount || null,
+    packing: order.packing?.mode ? order.packing : { ...AUTO_PACKING },
+    channel: order.channel || CHANNELS[0].code,
+    editing: null,
+  });
+  state.selected = state.lines.at(-1)?.uid ?? null;
+  emit();
+}
+
+/** 掛單的金額與件數（以目前的價格規則計算） */
+export function heldSummary(order) {
+  const c = computeCart(order.lines || [], order.orderDiscount, {
+    packing: order.packing?.mode ? order.packing : { ...AUTO_PACKING }, ctx: pricingContext(),
+  });
+  return { total: c.total, itemQty: c.itemQty };
 }
 
 /** 把已記錄的交易載入購物車進行修改 */

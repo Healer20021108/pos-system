@@ -77,19 +77,26 @@
               <button class="fn-key" id="fn-discount" title="先輸入折數再按＝選取品項打折；沒輸入數字時開啟折扣視窗（/）"><span>折扣</span></button>
               <button class="nk" data-k="1">1</button><button class="nk" data-k="2">2</button><button class="nk" data-k="3">3</button>
               <button class="fn-key" id="fn-comp" title="把選取品項設為招待（金額 0）"><span>招待</span></button>
-              <button class="nk" data-k="0">0</button><button class="nk nk-fn" data-k="clear" title="清除輸入的數字（Esc）">C</button><button class="nk nk-fn nk-text" data-k="back" title="倒退（Backspace）">倒退</button>
+              <button class="nk" data-k="0">0</button><button class="nk nk-fn" data-k="clear" title="清除輸入的數字（Esc）">C</button><button class="nk nk-fn" data-k="back" title="倒退（Backspace）" aria-label="倒退"><i data-icon="arrowLeft" data-size="24"></i></button>
               <button class="fn-key danger" id="fn-remove" title="移除選取品項（Delete）"><span>移除</span></button>
             </div>
           </div>
 
+          <!-- 與上方數字鍵同樣四欄對齊：更多｜清除｜裝盒｜結帳 -->
           <div class="order-actions">
+            <div class="more-wrap">
+              <button class="btn-quiet" id="fn-more" title="更多功能（掛單、提單）" aria-haspopup="menu" aria-expanded="false">
+                <span>更多</span><b class="more-badge" id="held-badge" hidden></b>
+              </button>
+              <div class="more-menu" id="more-menu" role="menu" hidden>
+                <button class="more-item" role="menuitem" id="fn-hold"><b>掛單</b><small>暫存目前的交易，先服務下一位</small></button>
+                <button class="more-item" role="menuitem" id="fn-recall"><b>提單</b><small id="recall-hint"></small></button>
+              </div>
+            </div>
             <button class="btn-quiet" id="fn-clear" title="清除目前交易"><span>清除</span></button>
             <button class="btn-quiet" id="fn-box" title="自動盒裝優惠；客人要求特定裝法時調整盒數"><span>裝盒</span></button>
             <button class="btn-checkout" id="fn-checkout">
-              <span class="checkout-text">
-                <span id="checkout-label">結帳</span>
-                <small id="t-qty"></small>
-              </span>
+              <span id="checkout-label">結帳</span>
               <span class="checkout-amount" id="t-total">$0</span>
             </button>
           </div>

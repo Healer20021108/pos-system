@@ -10,13 +10,14 @@ import { icon, hydrateIcons } from './icons.js';
 import {
   state, subscribe, emit, restoreCart, selectedLine, activeCategories, productsOf, productColor,
   addProduct, select, moveSelection, setQty, changeQty, removeSelected, undoRemove, toggleComp, setChannel,
-  resetCart, loadForEdit, currentCart, threeBoxQty, setLineDiscount, splitSelected,
+  resetCart, loadForEdit, currentCart, threeBoxQty, heldOrders, holdCart, takeHeld, loadHeld, setLineDiscount, splitSelected,
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
 import { openVariantDialog, tempTag } from './variant.js';
 import { openCheckoutDialog, quickCheckout, directPayment } from './checkout.js';
 import { openHistory } from './history.js';
+import { openRecallDialog } from './held.js';
 import { openSettings } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
@@ -127,7 +128,6 @@ function renderCart() {
   $('cart-empty').hidden = state.lines.length > 0;
 
   // 金額
-  $('t-qty').textContent = c.itemQty ? `${state.lines.length} 項 · ${money(c.itemQty)} 件` : '';
   $('t-sub').textContent = dollars(c.subtotal);
   // 沒有任何優惠時小計＝應收，不重複顯示
   $('sum-sub').hidden = !(c.boxDiscount || c.lineDiscount || c.orderDiscount);
@@ -137,7 +137,9 @@ function renderCart() {
     c.lineDiscount ? discRow('折扣／招待', c.lineDiscount) : null,
     c.orderDiscount ? discRow(`整筆 ${discountLabel(state.orderDiscount)}`, c.orderDiscount) : null,
   ].filter(Boolean));
-  $('t-total').textContent = dollars(c.total);
+  const amt = $('t-total');
+  amt.textContent = dollars(c.total);
+  amt.classList.toggle('long', amt.textContent.length > 6); // $10,000 以上縮小字體以免超出按鍵
 
   const manual = state.packing.mode === 'manual';
   const ptag = $('packing-tag');
@@ -163,8 +165,19 @@ function renderCart() {
   co.disabled = empty;
   co.classList.toggle('editing', !!state.editing);
   const direct = directPayment() && CHANNELS.find((x) => x.code === state.channel);
-  $('checkout-label').textContent = state.editing ? '儲存修改' : direct ? `${direct.label} 結帳` : '結帳';
-  co.title = direct ? `直接記錄為 ${direct.label} 訂單（Enter）` : '結帳（Enter）';
+  // 按鍵只有一欄寬：外送平台只顯示平台名稱，件數放在滑鼠提示
+  $('checkout-label').textContent = state.editing ? '儲存修改' : direct ? direct.label : '結帳';
+  const qty = c.itemQty ? `（${state.lines.length} 項 · ${money(c.itemQty)} 件）` : '';
+  co.title = (direct ? `直接記錄為 ${direct.label} 訂單` : state.editing ? '儲存修改' : '結帳') + qty + '（Enter）';
+
+  // 更多：掛單／提單
+  const held = heldOrders().length;
+  const badge = $('held-badge');
+  badge.hidden = !held;
+  badge.textContent = held;
+  $('fn-hold').disabled = empty || !!state.editing;
+  $('fn-recall').disabled = !held || !!state.editing;
+  $('recall-hint').textContent = held ? `取回掛著的交易（${held} 張）` : '目前沒有掛單';
 
   // 版面（小計列）都更新完才捲動，否則清單高度還會再變
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
@@ -334,6 +347,44 @@ function onComp() {
   toast(l.isComp ? `「${l.name}」已設為招待（金額 0）` : `「${l.name}」已取消招待`, l.isComp ? 'ok' : '');
 }
 
+// ───────── 更多：掛單／提單 ─────────
+
+function toggleMore(open = $('more-menu').hidden) {
+  $('more-menu').hidden = !open;
+  $('fn-more').setAttribute('aria-expanded', String(open));
+}
+
+function onHold() {
+  toggleMore(false);
+  const total = currentCart().total;
+  const r = holdCart();
+  if (typeof r === 'string') { toast(r, 'warn'); return; }
+  buffer = '';
+  renderNumpad();
+  toast(`已掛單 ${r.no}（${dollars(total)}），可從「更多 → 提單」取回`, 'ok');
+}
+
+async function onRecall() {
+  toggleMore(false);
+  if (state.editing) { await alertDialog(`目前正在修改交易 ${state.editing.txnNo}，請先儲存或取消後再提單。`); return; }
+  const id = await openRecallDialog();
+  if (!id) return;
+  if (state.lines.length) {
+    const ok = await confirmDialog(`目前還有 ${state.lines.length} 項尚未結帳。\n要先把目前的交易掛單，再提出這張單嗎？`, { ok: '掛單並提出' });
+    if (!ok) return;
+  }
+  const order = takeHeld(id); // 先取出，掛單數量已達上限時也能把目前的交易掛上去
+  if (!order) { toast('這張掛單已不存在', 'warn'); return; }
+  let swapped = null;
+  if (state.lines.length) {
+    swapped = holdCart();
+    if (typeof swapped === 'string') { toast(swapped, 'error'); return; }
+  }
+  buffer = '';
+  loadHeld(order);
+  toast(swapped ? `已提出掛單 ${order.no}；原本的交易已掛為掛單 ${swapped.no}` : `已提出掛單 ${order.no}`, 'ok');
+}
+
 async function onPacking() {
   if (await openPackingDialog()) {
     const p = state.packing;
@@ -463,6 +514,23 @@ function wire() {
   $('fn-comp').onclick = onComp;
   $('fn-remove').onclick = onRemove;
   $('fn-box').onclick = onPacking;
+  $('fn-more').onclick = () => toggleMore();
+  $('fn-hold').onclick = onHold;
+  $('fn-recall').onclick = onRecall;
+  // 點選單外面只關閉選單，這一下不觸發底下的按鍵（避免誤加商品）
+  let swallowClick = false;
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('more-menu').hidden && !e.target.closest('.more-wrap')) {
+      toggleMore(false);
+      swallowClick = true;
+    }
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
   $('packing-tag').onclick = onPacking;
   $('fn-checkout').onclick = onCheckout;
   $('btn-cancel-edit').onclick = onClear;
@@ -473,6 +541,7 @@ function wire() {
     if (e.defaultPrevented || hasModal() || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const k = e.key;
+    if (!$('more-menu').hidden && k === 'Escape') { toggleMore(false); e.preventDefault(); return; }
     let handled = true;
     if (/^\d$/.test(k)) onNumKey(k);
     else if (k === 'Backspace') onNumKey('back');

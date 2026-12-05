@@ -296,11 +296,12 @@ button:disabled { cursor: not-allowed; }
 .nk:active { background: var(--surface-3); transform: translateY(1px); }
 .nk-fn { background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font-size: 17px; }
 .nk-fn:active { background: var(--surface-2); }
-.nk-text { font-size: 15px; font-weight: 600; }
+.nk-fn .icon { display: block; }
 
-.order-actions { display: flex; gap: 8px; margin-top: 2px; }
+/* 與數字鍵相同的四欄，按鈕邊緣上下對齊 */
+.order-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 2px; }
 .btn-quiet {
-  width: 60px; height: 52px; flex-shrink: 0; border-radius: 14px; border: 1px solid var(--border); background: var(--surface);
+  width: 100%; min-width: 0; height: 52px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface);
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 15px; font-weight: 600; color: var(--text-2);
 }
@@ -308,19 +309,52 @@ button:disabled { cursor: not-allowed; }
 .btn-quiet:disabled { opacity: .4; }
 .btn-quiet.on { background: var(--warn-soft); border-color: #fcd34d; color: var(--warn); }
 .btn-checkout {
-  flex: 1; min-width: 0; height: 52px; padding: 0 20px; border: 0; border-radius: 14px;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-width: 0; height: 52px; padding: 0 4px; border: 0; border-radius: 14px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   background: var(--primary); color: #fff;
 }
 .btn-checkout:hover:not(:disabled) { background: var(--primary-hover); }
 .btn-checkout:active:not(:disabled) { transform: translateY(1px); }
 .btn-checkout:disabled { background: var(--surface-2); color: var(--faint); }
 .btn-checkout.editing { background: var(--warn); }
-.checkout-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; min-width: 0; }
-#checkout-label { font-size: 17px; font-weight: 650; white-space: nowrap; }
-.checkout-text small { font-size: 12px; font-weight: 500; opacity: .65; white-space: nowrap; }
-.checkout-text small:empty { display: none; }
-.checkout-amount { font-size: 26px; font-weight: 700; letter-spacing: -.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#checkout-label { font-size: 13px; font-weight: 600; line-height: 16px; opacity: .8; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.checkout-amount { font-size: 21px; font-weight: 700; line-height: 24px; letter-spacing: -.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.checkout-amount.long { font-size: 17px; }
+
+/* 「更多」選單：往上展開 */
+.more-wrap { position: relative; min-width: 0; }
+.btn-quiet { position: relative; }
+.more-badge {
+  position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px;
+  background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center;
+}
+.more-menu {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 30; width: 240px; padding: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(28, 25, 23, .16), 0 2px 6px rgba(28, 25, 23, .08);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.more-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; min-height: 56px;
+  border: 0; border-radius: 10px; background: none; text-align: left; color: var(--text);
+}
+.more-item b { font-size: 16px; font-weight: 650; }
+.more-item small { font-size: 12px; color: var(--muted); }
+.more-item:hover:not(:disabled), .more-item:active:not(:disabled) { background: var(--surface-2); }
+.more-item:disabled { opacity: .4; }
+
+/* 提單清單 */
+.held-list { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; }
+.held-item {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 16px;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+}
+.held-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.held-head b { font-size: 16px; }
+.held-meta { font-size: 13px; color: var(--muted); }
+.held-total { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.held-items { grid-column: 1; font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.held-actions { grid-column: 2; display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ───────── 對話框 ───────── */
 .modal-backdrop {
