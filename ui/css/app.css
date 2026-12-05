@@ -279,6 +279,7 @@ button:disabled { cursor: not-allowed; }
 .sum-row > span:last-child { color: var(--text-2); font-weight: 600; }
 .sum-row small { font-size: 12px; margin-left: 4px; }
 .sum-row.save span:last-child { color: var(--ok); font-weight: 600; }
+.sum-pieces > span:last-child { color: var(--text); font-weight: 700; }
 .packing-tag { flex-basis: 100%; justify-content: space-between; border: 0; background: none; font: inherit; color: var(--warn); }
 .packing-tag > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
 .packing-tag .link { color: var(--warn); text-decoration-color: currentColor; }

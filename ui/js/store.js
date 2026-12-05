@@ -84,6 +84,22 @@ export function pricingContext() {
   return { rules: state.boxRules, boxable, plainPrice };
 }
 
+/**
+ * 甜甜圈、夾心貝、蛋糕、期間限定（即「可裝盒」的分類）共幾顆，含打折與招待的品項。
+ * 回傳 { total, byCat: [[分類名稱, 顆數], ...] }，分類依排序。
+ */
+export function pieceCount(lines = state.lines) {
+  const cats = state.catalog.categories.filter((c) => c.boxable).sort((a, b) => a.sortOrder - b.sortOrder);
+  const by = new Map();
+  for (const l of lines) {
+    const p = productById(l.productId);
+    if (!p || p.comboSize > 0 || !cats.some((c) => c.id === p.categoryId)) continue;
+    by.set(p.categoryId, (by.get(p.categoryId) || 0) + l.qty);
+  }
+  const byCat = cats.filter((c) => by.has(c.id)).map((c) => [c.name, by.get(c.id)]);
+  return { total: byCat.reduce((s, [, n]) => s + n, 0), byCat };
+}
+
 /** 依目前狀態計算整筆金額（含盒裝優惠） */
 export const currentCart = (orderDiscount = state.orderDiscount) =>
   computeCart(state.lines, orderDiscount, { packing: state.packing, ctx: pricingContext() });

@@ -10,7 +10,7 @@ import { icon, hydrateIcons } from './icons.js';
 import {
   state, subscribe, emit, restoreCart, selectedLine, activeCategories, productsOf, productColor,
   addProduct, select, moveSelection, setQty, changeQty, removeSelected, undoRemove, toggleComp, setChannel,
-  resetCart, loadForEdit, currentCart, threeBoxQty, heldOrders, holdCart, holdError, takeHeld, loadHeld, setLineDiscount, splitSelected,
+  resetCart, loadForEdit, currentCart, threeBoxQty, pieceCount, heldOrders, holdCart, holdError, takeHeld, loadHeld, setLineDiscount, splitSelected,
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
@@ -150,8 +150,14 @@ function renderCart() {
       .filter(Boolean).join('、') || '全部散裝';
     ptag.replaceChildren(h('span', {}, icon('box', 16), `指定裝盒：${txt}`), h('span', { class: 'link' }, '調整'));
   }
-  // 沒有優惠也沒有指定裝盒時不顯示小計區
-  $('summary').hidden = $('sum-sub').hidden && ptag.hidden;
+  // 總顆數（甜甜圈、夾心貝、蛋糕、期間限定），滑鼠提示列出各分類
+  const pieces = pieceCount();
+  const pr = $('sum-pieces');
+  pr.hidden = !pieces.total;
+  $('t-pieces').textContent = `${money(pieces.total)} 顆`;
+  pr.title = pieces.byCat.map(([n, q]) => `${n} ${q} 顆`).join('、');
+  // 沒有顆數、優惠也沒有指定裝盒時不顯示小計區
+  $('summary').hidden = pr.hidden && $('sum-sub').hidden && ptag.hidden;
 
   const empty = !state.lines.length;
   const clear = $('fn-clear');
