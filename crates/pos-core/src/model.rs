@@ -395,6 +395,48 @@ pub struct ProductSales {
     pub amount: i64,
 }
 
+/// 付款方式代碼「外送平台」（與 ui/js/config.js 的 PAYMENTS 相同）。
+pub const PLATFORM_PAYMENT: &str = "platform";
+
+/// 盒裝銷售統計。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxSales {
+    /// 例如 `12-mixed`、`6-plain`、`3-three`。
+    pub key: String,
+    pub size: i64,
+    /// `mixed` 綜合、`plain` 全原味、`three` 三入盒。
+    pub kind: String,
+    /// 盒數。
+    pub count: i64,
+    /// 盒內品項實收金額（盒價）。
+    pub amount: i64,
+    /// 盒裝優惠金額。
+    pub discount: i64,
+}
+
+/// 結帳方式統計：`channel` 只在外送平台時有值（例如 `ubereats`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutBucket {
+    pub payment: String,
+    pub channel: String,
+    pub count: i64,
+    pub amount: i64,
+}
+
+/// 時段帳：`hour` 為 0–23（例如 14 表示 14:00–14:59）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourBucket {
+    pub hour: i64,
+    /// 結帳筆數。
+    pub count: i64,
+    /// 細項總個數（件數）。
+    pub item_qty: i64,
+    pub amount: i64,
+}
+
 /// 日報表（不含已刪除交易）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -412,8 +454,14 @@ pub struct DailySummary {
     pub total: i64,
     pub comp_qty: i64,
     pub box_discount: i64,
-    /// 盒子使用數量：key 例如 `12-mixed`、`6-plain`、`3-three`；amount 為優惠金額。
-    pub box_usage: Vec<SummaryBucket>,
+    /// 盒裝銷售：盒裝規則中每種盒型的綜合／全原味都會列出（沒賣也是 0），三入盒有用到才列。
+    pub box_usage: Vec<BoxSales>,
+    /// 結帳方式：依付款方式；外送平台再依平台（銷售方式）分開。
+    #[serde(default)]
+    pub by_checkout: Vec<CheckoutBucket>,
+    /// 時段帳：依結帳時間的小時（多天時各天同一小時合計），只列出有交易的時段。
+    #[serde(default)]
+    pub by_hour: Vec<HourBucket>,
     /// 逐日統計：key 為營業日（YYYY-MM-DD），只列出有交易的日期。
     #[serde(default)]
     pub by_date: Vec<SummaryBucket>,

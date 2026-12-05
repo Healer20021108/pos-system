@@ -79,6 +79,8 @@ pub struct Report {
     pub info: Vec<(&'static str, String)>,
     /// 總覽：項目與數值。
     pub overview: Vec<(&'static str, Cell)>,
+    pub by_checkout: Table,
+    pub by_hour: Table,
     pub by_channel: Table,
     pub by_payment: Table,
     pub box_usage: Table,
@@ -247,23 +249,76 @@ pub fn build_report(
             })
             .collect(),
     );
+    // 結帳方式：外送平台依平台分開（例如 Uber Eats、foodpanda）
+    let by_checkout = bucket_table(
+        "結帳方式",
+        summary
+            .by_checkout
+            .iter()
+            .map(|b| {
+                vec![
+                    text(if b.channel.is_empty() {
+                        labels.payment(&b.payment)
+                    } else {
+                        labels.channel(&b.channel)
+                    }),
+                    Cell::Num(b.count),
+                    Cell::Money(b.amount),
+                    share(b.amount),
+                ]
+            })
+            .collect(),
+    );
+    // 時段帳：每小時的結帳筆數、件數與金額
+    let by_hour = Table {
+        columns: vec![
+            col("時段", 22.0),
+            col("筆數", 10.0),
+            col("件數", 14.0),
+            col("金額", 10.0),
+        ],
+        rows: summary
+            .by_hour
+            .iter()
+            .map(|b| {
+                vec![
+                    text(format!("{:02}:00–{:02}:59", b.hour, b.hour)),
+                    Cell::Num(b.count),
+                    Cell::Num(b.item_qty),
+                    Cell::Money(b.amount),
+                ]
+            })
+            .collect(),
+        total: Some(vec![
+            text("合計"),
+            Cell::Num(summary.txn_count),
+            Cell::Num(summary.item_qty),
+            Cell::Money(summary.total),
+        ]),
+    };
     let box_usage = Table {
-        columns: vec![col("盒型", 22.0), col("盒數", 10.0), col("優惠金額", 14.0)],
+        columns: vec![
+            col("盒型", 22.0),
+            col("盒數", 10.0),
+            col("金額", 14.0),
+            col("優惠", 10.0),
+        ],
         rows: summary
             .box_usage
             .iter()
             .map(|b| {
-                let (size, kind) = b.key.split_once('-').unwrap_or((&b.key, ""));
                 vec![
-                    text(box_label(size.parse().unwrap_or(0), kind)),
+                    text(box_label(b.size, &b.kind)),
                     Cell::Num(b.count),
-                    Cell::Money(-b.amount),
+                    Cell::Money(b.amount),
+                    Cell::Money(-b.discount),
                 ]
             })
             .collect(),
         total: Some(vec![
             text("合計"),
             Cell::Num(summary.box_usage.iter().map(|b| b.count).sum()),
+            Cell::Money(summary.box_usage.iter().map(|b| b.amount).sum()),
             Cell::Money(-summary.box_discount),
         ]),
     };
@@ -477,6 +532,8 @@ pub fn build_report(
     Ok(Report {
         info,
         overview,
+        by_checkout,
+        by_hour,
         by_channel,
         by_payment,
         box_usage,
@@ -696,9 +753,11 @@ fn write_workbook(report: &Report) -> XResult<Vec<u8>> {
         r += 1;
     }
     for (title, table) in [
+        ("結帳方式", &report.by_checkout),
+        ("盒裝銷售（6 入／12 入）", &report.box_usage),
+        ("時段帳", &report.by_hour),
         ("依銷售方式", &report.by_channel),
         ("依付款方式", &report.by_payment),
-        ("盒裝使用", &report.box_usage),
     ] {
         r += 1;
         ws.write_string_with_format(r, 0, title, &f.section)?;
@@ -709,6 +768,7 @@ fn write_workbook(report: &Report) -> XResult<Vec<u8>> {
         "※ 已刪除的交易不計入報表，只列在「交易明細」工作表（狀態為已刪除）。",
         "※ 折扣以負數表示；原價加上各項折扣即為銷售金額。",
         "※「商品銷售」與「品項明細」的金額為品項折扣後金額，未扣除盒裝優惠與整筆折扣。",
+        "※ 盒裝銷售的金額為盒內品項實收金額（盒價）；時段帳依結帳時間，查詢多天時為各天同一時段的合計。",
     ] {
         ws.write_string_with_format(r, 0, note, &f.note)?;
         r += 1;
@@ -813,7 +873,25 @@ mod tests {
         // 銷售方式、付款方式使用畫面端的名稱，沒有對應時顯示代碼
         assert_eq!(r.by_payment.rows.len(), 2);
         assert!(r.by_payment.rows.iter().any(|row| row[0] == text("信用卡")));
-        assert_eq!(r.box_usage.rows[0][0], text("6入盒（全原味）"));
+        // 盒裝銷售：規則中的盒型都列出，金額為盒價、優惠為負數
+        assert_eq!(r.box_usage.rows.len(), 4);
+        assert_eq!(r.box_usage.rows[0][0], text("12入盒（綜合）"));
+        assert_eq!(r.box_usage.rows[0][1], Cell::Num(0));
+        assert_eq!(
+            r.box_usage.rows[3],
+            vec![
+                text("6入盒（全原味）"),
+                Cell::Num(1),
+                Cell::Money(220),
+                Cell::Money(-(42 * 6 - 220))
+            ]
+        );
+        // 結帳方式與時段帳（已刪除的 16 點不列）
+        assert_eq!(r.by_checkout.rows.len(), 2);
+        assert_eq!(r.by_checkout.rows[0][0], text("信用卡"));
+        let hours: Vec<Cell> = r.by_hour.rows.iter().map(|row| row[0].clone()).collect();
+        assert_eq!(hours, [text("10:00–10:59"), text("15:00–15:59")]);
+        assert_eq!(r.by_hour.rows[0][2], Cell::Num(6));
 
         // 商品銷售附分類
         assert_eq!(r.products.rows[0][1], text("甜甜圈"));

@@ -348,9 +348,28 @@ const handlers = {
       return [...m.values()].sort((a, b) => a.key.localeCompare(b.key));
     };
     const prods = new Map();
+    // 盒裝銷售：規則中的盒型（大到小、綜合在前）都先列出，與 Rust 端相同
+    const kindOrder = { mixed: 0, plain: 1 };
     const boxes = new Map();
+    const boxOf = (size, kind) => {
+      const key = `${size}-${kind}`;
+      if (!boxes.has(key)) boxes.set(key, { key, size, kind, count: 0, amount: 0, discount: 0 });
+      return boxes.get(key);
+    };
+    for (const r of [...db.boxRules.boxes].sort((a, b) => b.size - a.size)) { boxOf(r.size, 'mixed'); boxOf(r.size, 'plain'); }
+    const checkouts = new Map();
+    const hours = new Map();
     let compQty = 0;
     for (const t of ok) {
+      // 結帳方式：外送平台依平台分開
+      const channel = t.payment === 'platform' ? t.channel : '';
+      const ck = `${t.payment}|${channel}`;
+      const c = checkouts.get(ck) || { payment: t.payment, channel, count: 0, amount: 0 };
+      c.count += 1; c.amount += t.total; checkouts.set(ck, c);
+      // 時段帳
+      const hour = Number(t.createdAt.slice(11, 13));
+      const hb = hours.get(hour) || { hour, count: 0, itemQty: 0, amount: 0 };
+      hb.count += 1; hb.itemQty += t.itemQty; hb.amount += t.total; hours.set(hour, hb);
       for (const l of t.lines) {
         const k = `${l.productId}|${l.name}`;
         const p = prods.get(k) || { productId: l.productId, name: l.name, qty: 0, compQty: 0, amount: 0 };
@@ -359,10 +378,8 @@ const handlers = {
         prods.set(k, p);
       }
       for (const b of t.boxes || []) {
-        const key = `${b.size}-${b.kind}`;
-        const u = boxes.get(key) || { key, size: b.size, kind: b.kind, count: 0, amount: 0 };
-        u.count += 1; u.amount += b.discount;
-        boxes.set(key, u);
+        const u = boxOf(b.size, b.kind);
+        u.count += 1; u.amount += b.price; u.discount += b.discount;
       }
     }
     const sum = (k) => ok.reduce((s, t) => s + t[k], 0);
@@ -370,8 +387,9 @@ const handlers = {
       businessDate: from, endDate: to, txnCount: ok.length, voidedCount: all.length - ok.length,
       itemQty: sum('itemQty'), subtotal: sum('subtotal'), discountTotal: sum('discountTotal'), total: sum('total'),
       compQty, boxDiscount: sum('boxDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: bucket('payment'),
-      boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || a.kind.localeCompare(b.kind))
-        .map(({ key, count, amount }) => ({ key, count, amount })),
+      boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || (kindOrder[a.kind] ?? 2) - (kindOrder[b.kind] ?? 2)),
+      byCheckout: [...checkouts.values()].sort((a, b) => a.payment.localeCompare(b.payment) || a.channel.localeCompare(b.channel)),
+      byHour: [...hours.values()].sort((a, b) => a.hour - b.hour),
       products: [...prods.values()].sort((a, b) => b.qty - a.qty || b.amount - a.amount),
     };
   },

@@ -705,6 +705,18 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
 .report { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 16px; align-items: start; height: 100%; overflow: auto; }
 .report-card { padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .report-card h4 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.report-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.report .detail-lines tfoot td { font-weight: 700; color: var(--text); border-top: 2px solid var(--border-strong); }
+.report .detail-lines .group-row td { font-weight: 650; background: var(--surface-2); color: var(--text); }
+.report .detail-lines td.indent { padding-left: 20px; }
+.report .detail-lines td.save { color: var(--ok); }
+.report .detail-lines td.num { white-space: nowrap; }
+/* 較窄的螢幕改為兩欄：左欄依序為結帳方式、盒裝、時段帳，右欄為品項 */
+@media (max-width: 1200px) {
+  .report { grid-template-columns: 1fr 1fr; }
+  .report > .report-col:nth-child(2) { grid-column: 1; }
+  .report > .report-col:nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
+}
 
 .tabs { display: flex; gap: 2px; padding: 4px; border-radius: var(--radius); background: var(--surface-2); }
 .tabs button {

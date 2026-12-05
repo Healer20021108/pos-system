@@ -959,7 +959,33 @@ impl Store {
         let mut channels: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut payments: BTreeMap<String, SummaryBucket> = BTreeMap::new();
         let mut products: BTreeMap<(i64, String), ProductSales> = BTreeMap::new();
-        let mut box_usage: BTreeMap<(i64, String), SummaryBucket> = BTreeMap::new();
+        let mut checkouts: BTreeMap<(String, String), CheckoutBucket> = BTreeMap::new();
+        let mut hours: BTreeMap<i64, HourBucket> = BTreeMap::new();
+        // 盒型依大到小、綜合在前；規則中的盒型都先列出（沒賣也是 0）
+        let kind_order = |k: &str| match k {
+            "mixed" => 0,
+            "plain" => 1,
+            _ => 2,
+        };
+        let mut box_usage: BTreeMap<(i64, i32), BoxSales> = BTreeMap::new();
+        let box_entry = |size: i64, kind: &str| -> (i64, i32, BoxSales) {
+            (
+                -size,
+                kind_order(kind),
+                BoxSales {
+                    key: format!("{size}-{kind}"),
+                    size,
+                    kind: kind.to_string(),
+                    ..Default::default()
+                },
+            )
+        };
+        for b in self.box_rules()?.boxes {
+            for kind in ["mixed", "plain"] {
+                let (s1, s2, v) = box_entry(b.size, kind);
+                box_usage.insert((s1, s2), v);
+            }
+        }
 
         for t in &all {
             if t.status == TxnStatus::Voided {
@@ -981,14 +1007,36 @@ impl Store {
             s.box_discount += t.box_discount;
             s.total += t.total;
             for b in &t.boxes {
-                let u = box_usage
-                    .entry((-b.size, b.kind.clone()))
-                    .or_insert_with(|| SummaryBucket {
-                        key: format!("{}-{}", b.size, b.kind),
-                        ..Default::default()
-                    });
+                let (s1, s2, v) = box_entry(b.size, &b.kind);
+                let u = box_usage.entry((s1, s2)).or_insert(v);
                 u.count += 1;
-                u.amount += b.discount;
+                u.amount += b.price;
+                u.discount += b.discount;
+            }
+            // 結帳方式：外送平台依平台分開
+            let channel = if t.payment == PLATFORM_PAYMENT {
+                t.channel.clone()
+            } else {
+                String::new()
+            };
+            let c = checkouts
+                .entry((t.payment.clone(), channel.clone()))
+                .or_insert_with(|| CheckoutBucket {
+                    payment: t.payment.clone(),
+                    channel,
+                    ..Default::default()
+                });
+            c.count += 1;
+            c.amount += t.total;
+            // 時段帳：created_at 為「YYYY-MM-DD HH:MM:SS」
+            if let Some(hour) = t.created_at.get(11..13).and_then(|x| x.parse::<i64>().ok()) {
+                let hb = hours.entry(hour).or_insert_with(|| HourBucket {
+                    hour,
+                    ..Default::default()
+                });
+                hb.count += 1;
+                hb.item_qty += t.item_qty;
+                hb.amount += t.total;
             }
             for (map, key) in [(&mut channels, &t.channel), (&mut payments, &t.payment)] {
                 let b = map.entry(key.clone()).or_insert_with(|| SummaryBucket {
@@ -1021,6 +1069,8 @@ impl Store {
         products.sort_by(|a, b| b.qty.cmp(&a.qty).then(b.amount.cmp(&a.amount)));
         s.products = products;
         s.box_usage = box_usage.into_values().collect();
+        s.by_checkout = checkouts.into_values().collect();
+        s.by_hour = hours.into_values().collect();
         Ok(s)
     }
 
@@ -1512,8 +1562,19 @@ mod tests {
         assert_eq!(s.get_transaction(t.id).unwrap().boxes.len(), 2);
 
         let sum = s.daily_summary("2026-12-03").unwrap();
-        assert_eq!(sum.box_usage.len(), 2);
+        // 盒裝規則的盒型都列出（12 入、6 入 × 綜合、全原味），沒賣的為 0
+        let keys: Vec<&str> = sum.box_usage.iter().map(|b| b.key.as_str()).collect();
+        assert_eq!(keys, ["12-mixed", "12-plain", "6-mixed", "6-plain"]);
         assert_eq!(sum.box_usage.iter().map(|b| b.count).sum::<i64>(), 2);
+        // 金額為盒價（兩盒 $220 + $270），優惠合計等於盒裝優惠
+        assert_eq!(
+            sum.box_usage.iter().map(|b| b.amount).sum::<i64>(),
+            220 + 270
+        );
+        assert_eq!(
+            sum.box_usage.iter().map(|b| b.discount).sum::<i64>(),
+            u.box_discount
+        );
         assert_eq!(sum.box_discount, u.box_discount);
 
         // 飲品規格與包材不參與盒裝
@@ -1765,6 +1826,59 @@ mod tests {
         let saved = s.save_product(&x).unwrap();
         assert_eq!(saved.name, "焦糖小鹿");
         assert!(!saved.name_locked);
+    }
+
+    #[test]
+    fn summary_by_checkout_and_hour() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut order = |channel: &str, payment: &str, qty: i64, h: u32, m: u32| {
+            let mut d = simple_draft(&s, qty);
+            d.channel = channel.into();
+            d.payment = payment.into();
+            let now = NaiveDate::from_ymd_opt(2026, 12, 5)
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap();
+            s.checkout(&d, now).unwrap()
+        };
+        let a = order("takeout", "cash", 1, 10, 5);
+        let b = order("takeout", "cash", 2, 10, 59);
+        let c = order("ubereats", "platform", 3, 11, 0);
+        let e = order("foodpanda", "platform", 1, 14, 30);
+        let f = order("takeout", "card", 1, 14, 45);
+        // 已刪除的不計入
+        let v = order("takeout", "cash", 5, 14, 50);
+        s.void_transaction(v.id, "測試", at(5, 15)).unwrap();
+
+        let sum = s.daily_summary("2026-12-05").unwrap();
+        let co: Vec<(&str, &str, i64, i64)> = sum
+            .by_checkout
+            .iter()
+            .map(|x| (x.payment.as_str(), x.channel.as_str(), x.count, x.amount))
+            .collect();
+        assert_eq!(
+            co,
+            [
+                ("card", "", 1, f.total),
+                ("cash", "", 2, a.total + b.total),
+                ("platform", "foodpanda", 1, e.total),
+                ("platform", "ubereats", 1, c.total),
+            ]
+        );
+        let hours: Vec<(i64, i64, i64, i64)> = sum
+            .by_hour
+            .iter()
+            .map(|x| (x.hour, x.count, x.item_qty, x.amount))
+            .collect();
+        assert_eq!(
+            hours,
+            [
+                (10, 2, 3, a.total + b.total),
+                (11, 1, 3, c.total),
+                (14, 2, 2, e.total + f.total),
+            ]
+        );
+        assert_eq!(sum.by_hour.iter().map(|x| x.amount).sum::<i64>(), sum.total);
     }
 
     #[test]
