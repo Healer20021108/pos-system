@@ -4,7 +4,7 @@ import { h, money, dollars, componentsText, weekday, todayStr, tint } from './ut
 import { api, isDemo } from './api.js';
 import { discountLabel, parseRate } from './calc.js';
 import { boxLabel } from './boxes.js';
-import { channelOptions, MAX_QTY } from './config.js';
+import { CHANNELS, channelOptions, MAX_QTY } from './config.js';
 import { toast, confirmDialog, numberDialog, hasModal, alertDialog, openModal, btn } from './ui.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -15,7 +15,7 @@ import {
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
 import { openVariantDialog, tempTag } from './variant.js';
-import { openCheckoutDialog } from './checkout.js';
+import { openCheckoutDialog, quickCheckout, directPayment } from './checkout.js';
 import { openHistory } from './history.js';
 import { openSettings } from './settings.js';
 
@@ -162,7 +162,9 @@ function renderCart() {
   const co = $('fn-checkout');
   co.disabled = empty;
   co.classList.toggle('editing', !!state.editing);
-  $('checkout-label').textContent = state.editing ? '儲存修改' : '結帳';
+  const direct = directPayment() && CHANNELS.find((x) => x.code === state.channel);
+  $('checkout-label').textContent = state.editing ? '儲存修改' : direct ? `${direct.label} 結帳` : '結帳';
+  co.title = direct ? `直接記錄為 ${direct.label} 訂單（Enter）` : '結帳（Enter）';
 
   // 版面（小計列）都更新完才捲動，否則清單高度還會再變
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
@@ -379,7 +381,10 @@ function askDiscountQty(line, spec) {
   return m.promise.then((n) => n || 0);
 }
 
+let checkingOut = false; // 外送平台直接結帳時防止連按重複記錄
+
 async function onCheckout() {
+  if (checkingOut) return;
   if (!state.lines.length) { toast('請先點選商品', 'warn'); return; }
   const c = currentCart();
   if (c.boxError) {
@@ -388,14 +393,31 @@ async function onCheckout() {
     return;
   }
   const wasEditing = !!state.editing;
-  const t = await openCheckoutDialog();
+  let t;
+  if (directPayment()) {
+    // Uber Eats／foodpanda：付款方式固定為外送平台，按結帳直接記錄
+    checkingOut = true;
+    $('fn-checkout').disabled = true;
+    try {
+      t = await quickCheckout();
+    } catch (e) {
+      toast(e.message, 'error', { ms: 4000 });
+      return;
+    } finally {
+      checkingOut = false;
+      renderCart();
+    }
+  } else {
+    t = await openCheckoutDialog();
+  }
   if (!t) return;
+  const via = CHANNELS.find((x) => x.code === t.channel && x.payment);
   resetCart();
   if (wasEditing) {
     toast(`交易 ${t.txnNo} 已修改，應收 ${dollars(t.total)}`, 'ok');
   } else {
     state.lastTxn = t;
-    toast(`結帳完成：${t.txnNo}　${dollars(t.total)}`, 'ok');
+    toast(`${via ? `${via.label} ` : ''}結帳完成：${t.txnNo}　${dollars(t.total)}`, 'ok');
   }
   refreshStatus();
 }

@@ -7,6 +7,20 @@ import { toDraft } from './calc.js';
 import { CHANNELS, PAYMENTS, EDIT_REASONS, channelOptions } from './config.js';
 import { state, rememberPayment, setChannel, currentCart } from './store.js';
 
+/** 外送平台等已固定付款方式的銷售方式：新交易不必開結帳視窗 */
+export function directPayment() {
+  if (state.editing) return null;
+  return CHANNELS.find((x) => x.code === state.channel)?.payment || null;
+}
+
+/** 直接以目前銷售方式記錄交易（付款方式用該平台），回傳已記錄的交易 */
+export function quickCheckout() {
+  const draft = toDraft(currentCart(), state.packing, {
+    channel: state.channel, payment: directPayment(), refNo: '', note: '',
+  });
+  return api.checkout(draft);
+}
+
 /** 回傳已記錄的交易，取消則回傳 null */
 export function openCheckoutDialog() {
   const editing = state.editing;
