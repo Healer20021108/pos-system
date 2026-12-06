@@ -255,7 +255,16 @@ button:disabled { cursor: not-allowed; }
 .cart-table tr.seg-dark td { background: #dcd9d6; border-right-color: #cbc7c3; border-bottom-color: #cbc7c3; }
 .cart-table tr.seg-light td { background: #efedeb; border-bottom-color: #dedad6; }
 .cart-table tr.seg-end td { border-bottom: 2px solid #a8a29e; color: var(--text-2); }
-.cart-table tr.line.selected td { background: var(--accent-soft); }
+/* 盒裝段落裡的選取列：保留段落底色，只用橘色外框與左側粗條標示，不會看起來像另一段 */
+.cart-table tr.line.selected.seg-dark td, .cart-table tr.line.selected.seg-light td {
+  box-shadow: inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent);
+}
+.cart-table tr.line.selected.seg-dark td:first-child, .cart-table tr.line.selected.seg-light td:first-child {
+  box-shadow: inset 4px 0 0 var(--accent), inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent);
+}
+.cart-table tr.line.selected.seg-dark td:last-child, .cart-table tr.line.selected.seg-light td:last-child {
+  box-shadow: inset -2px 0 0 var(--accent), inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent);
+}
 
 .cart-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
