@@ -153,6 +153,16 @@ pub struct BoxRules {
     /// 代表「三入盒」的包材商品；購物車中的數量＝三入盒個數。
     #[serde(default)]
     pub three_box_product_id: Option<i64>,
+    /// 搭配優惠的分類（期間限定）：每顆可搭一杯大杯飲品折抵 `pair_discount` 元，無上限。
+    /// 與盒裝優惠不疊加（系統自動選對客人較划算的組合）。`None` 表示不使用。
+    #[serde(default)]
+    pub pair_category_id: Option<i64>,
+    #[serde(default = "default_pair_discount")]
+    pub pair_discount: i64,
+}
+
+fn default_pair_discount() -> i64 {
+    15
 }
 
 impl Default for BoxRules {
@@ -172,6 +182,8 @@ impl Default for BoxRules {
                 },
             ],
             three_box_product_id: None,
+            pair_category_id: None,
+            pair_discount: default_pair_discount(),
         }
     }
 }
@@ -365,8 +377,11 @@ pub struct Transaction {
     pub line_discount: i64,
     /// 盒裝優惠合計。
     pub box_discount: i64,
+    /// 搭配優惠（期間限定＋大杯飲品）合計。
+    #[serde(default)]
+    pub pair_discount: i64,
     pub order_discount: i64,
-    /// 全部折扣 = 各項折扣 + 盒裝優惠 + 整筆折扣。
+    /// 全部折扣 = 各項折扣 + 盒裝優惠 + 搭配優惠 + 整筆折扣。
     pub discount_total: i64,
     /// 應收金額。
     pub total: i64,
@@ -431,9 +446,25 @@ pub const PLATFORM_PAYMENT: &str = "platform";
 /// 不適用盒裝優惠的銷售方式（外送平台）：不論幾顆都以單點價計算。
 pub const NO_BOX_DEAL_CHANNELS: &[&str] = &["ubereats", "foodpanda"];
 
-/// 這個銷售方式是否適用盒裝優惠。
+/// 這個銷售方式是否適用盒裝優惠（與期間限定搭配優惠）。
 pub fn box_deal_applies(channel: &str) -> bool {
     !NO_BOX_DEAL_CHANNELS.contains(&channel.trim())
+}
+
+/// 搭配優惠的飲品尺寸（大杯）。
+pub const PAIR_DRINK_SIZE: &str = "L";
+
+/// 飲品規格的品名，例如「拿鐵（冰・L）」（與前端 store.js 的 variantName 相同）。
+pub fn variant_name(name: &str, v: &Variant) -> String {
+    let spec: Vec<&str> = [v.temp.as_str(), v.size.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if spec.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}（{}）", spec.join("・"))
+    }
 }
 
 /// 盒裝銷售統計。
@@ -492,6 +523,9 @@ pub struct DailySummary {
     pub total: i64,
     pub comp_qty: i64,
     pub box_discount: i64,
+    /// 搭配優惠（期間限定＋大杯飲品）合計。
+    #[serde(default)]
+    pub pair_discount: i64,
     /// 盒裝銷售：盒裝規則中每種盒型的綜合／全原味都會列出（沒賣也是 0），三入盒有用到才列。
     pub box_usage: Vec<BoxSales>,
     /// 結帳方式：依付款方式；外送平台再依平台（銷售方式）分開。

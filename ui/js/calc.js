@@ -3,7 +3,8 @@
 // 折扣以「規則」保存：{ kind: 'amount', value: 元 } 或 { kind: 'rate', value: 90 }（= 9 折）。
 // 這樣數量改變時，打折金額會跟著重算。
 
-import { plan, BoxError } from './boxes.js';
+import { BoxError } from './boxes.js';
+import { collectUnits, planWithPairs } from './pairdeal.js';
 
 export const AUTO_PACKING = Object.freeze({ mode: 'auto', counts: [] });
 
@@ -40,22 +41,11 @@ export function computeLine(line) {
   return { gross, discount, lineTotal: gross - discount };
 }
 
-/** 可參與盒裝的品項（每顆一筆）：可裝盒、未打折、非招待 */
-function boxUnits(lines, ctx) {
-  const units = [];
-  for (const l of lines) {
-    if (!ctx.boxable.has(l.productId) || l.isComp || l.discount > 0 || l.comboSize > 0) continue;
-    for (let i = 0; i < l.qty; i++) {
-      units.push({ productId: l.productId, name: l.name, price: l.unitPrice, plain: ctx.boxable.get(l.productId) });
-    }
-  }
-  return units;
-}
-
 /**
  * 計算整筆交易。
  * @param opts.packing 裝盒設定 { mode, counts }
- * @param opts.ctx 盒裝計價資訊 { rules, boxable: Map<商品編號, 是否原味>, plainPrice }
+ * @param opts.ctx 盒裝計價資訊 { rules, boxable: Map<商品編號, 是否原味>, plainPrice, pairItems, largeDrinks }；
+ *   外送平台為 null（不計盒裝與搭配優惠）
  */
 export function computeCart(lines, orderDiscountSpec, { packing = AUTO_PACKING, ctx = null } = {}) {
   const computed = lines.map((l) => ({ ...l, ...computeLine(l) }));
@@ -66,33 +56,41 @@ export function computeCart(lines, orderDiscountSpec, { packing = AUTO_PACKING, 
   let threeBoxes = 0;
   let boxPlan = null;
   let boxError = '';
+  let pairCount = 0;
+  let pairDiscount = 0;
   if (ctx) {
-    units = boxUnits(computed, ctx);
+    const groups = collectUnits(computed, ctx);
+    units = groups.units.concat(groups.pairUnits);
     const threeId = ctx.rules.threeBoxProductId;
     threeBoxes = threeId == null ? 0
       : computed.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
     try {
-      boxPlan = plan(units, ctx.rules, packing, threeBoxes);
+      const r = planWithPairs(groups, ctx.rules, packing, threeBoxes);
+      boxPlan = r.plan;
+      pairCount = r.pairs;
+      pairDiscount = r.pairs * r.amount;
     } catch (e) {
       if (!(e instanceof BoxError)) throw e;
       boxError = e.message;
     }
   }
   const boxDiscount = boxPlan?.discount ?? 0;
-  const afterLines = subtotal - lineDiscount - boxDiscount;
+  const afterLines = subtotal - lineDiscount - boxDiscount - pairDiscount;
   const orderDiscount = discountAmount(orderDiscountSpec, afterLines);
   return {
     lines: computed,
     subtotal,
     lineDiscount,
     boxDiscount,
+    pairCount,
+    pairDiscount,
     boxes: boxPlan?.boxes ?? [],
     boxPlan,
     boxError,
     units,
     threeBoxes,
     orderDiscount,
-    discountTotal: lineDiscount + boxDiscount + orderDiscount,
+    discountTotal: lineDiscount + boxDiscount + pairDiscount + orderDiscount,
     total: afterLines - orderDiscount,
     itemQty: computed.reduce((s, l) => s + l.qty, 0),
   };

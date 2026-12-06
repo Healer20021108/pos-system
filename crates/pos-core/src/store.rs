@@ -113,6 +113,15 @@ UPDATE products SET is_plain = 1
 ALTER TABLE transactions ADD COLUMN payments_json TEXT NOT NULL DEFAULT '[]';
 UPDATE transactions SET payments_json = json_array(json_object('method', payment, 'amount', total));
 "#,
+    // 期間限定＋大杯飲品搭配優惠：交易加欄位；既有的盒裝設定指向「期間限定」分類、每組折 $15
+    r#"
+ALTER TABLE transactions ADD COLUMN pair_discount INTEGER NOT NULL DEFAULT 0;
+UPDATE settings
+   SET value = json_set(value,
+       '$.pairCategoryId', (SELECT id FROM categories WHERE name = '期間限定' ORDER BY id LIMIT 1),
+       '$.pairDiscount', 15)
+ WHERE key = 'box_rules' AND json_type(value, '$.pairCategoryId') IS NULL;
+"#,
 ];
 
 pub struct Store {
@@ -301,6 +310,19 @@ impl Store {
                 return Err(PosError::invalid("找不到指定的三入盒商品"));
             }
         }
+        if let Some(id) = rules.pair_category_id {
+            let exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(PosError::invalid("找不到搭配優惠的分類"));
+            }
+        }
+        if !(0..=crate::calc::MAX_PRICE).contains(&rules.pair_discount) {
+            return Err(PosError::invalid("搭配優惠金額不正確"));
+        }
         let mut rules = rules.clone();
         rules.boxes.sort_by_key(|b| std::cmp::Reverse(b.size));
         self.conn.execute(
@@ -311,7 +333,7 @@ impl Store {
         self.box_rules()
     }
 
-    /// 盒裝計價需要的商品資訊：可裝盒分類中、無規格的商品。
+    /// 盒裝計價需要的商品資訊：可裝盒分類中、無規格的商品；搭配優惠的期間限定與大杯飲品。
     pub fn pricing_context(&self) -> Result<PricingContext> {
         let catalog = self.catalog()?;
         let boxable_cats: Vec<i64> = catalog
@@ -328,9 +350,32 @@ impl Store {
             })
             .map(|p| (p.id, p.is_plain))
             .collect();
+        let rules = self.box_rules()?;
+        let pair_items = catalog
+            .products
+            .iter()
+            .filter(|p| {
+                Some(p.category_id) == rules.pair_category_id
+                    && p.variants.is_empty()
+                    && p.combo_size == 0
+            })
+            .map(|p| p.id)
+            .collect();
+        let large_drinks = catalog
+            .products
+            .iter()
+            .flat_map(|p| {
+                p.variants
+                    .iter()
+                    .filter(|v| v.size == PAIR_DRINK_SIZE)
+                    .map(|v| (p.id, variant_name(&p.name, v)))
+            })
+            .collect();
         Ok(PricingContext {
-            rules: self.box_rules()?,
+            rules,
             boxable,
+            pair_items,
+            large_drinks,
         })
     }
 
@@ -572,9 +617,9 @@ impl Store {
             "INSERT INTO transactions(txn_no, business_date, seq, created_at, updated_at, status,
                 channel, payment, ref_no, note, cashier, pos_no,
                 subtotal, line_discount, order_discount, discount_total, total, item_qty,
-                box_discount, packing_json, boxes_json, payments_json)
+                box_discount, packing_json, boxes_json, payments_json, pair_discount)
              VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20)",
+                ?17, ?18, ?19, ?20, ?21)",
             params![
                 txn_no,
                 business_date,
@@ -595,7 +640,8 @@ impl Store {
                 c.box_discount,
                 serde_json::to_string(&c.packing)?,
                 serde_json::to_string(&c.boxes)?,
-                serde_json::to_string(&c.payments)?
+                serde_json::to_string(&c.payments)?,
+                c.pair_discount
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -864,7 +910,7 @@ impl Store {
             "UPDATE transactions SET updated_at=?2, channel=?3, payment=?4, ref_no=?5, note=?6,
                 subtotal=?7, line_discount=?8, order_discount=?9, discount_total=?10, total=?11,
                 item_qty=?12, box_discount=?13, packing_json=?14, boxes_json=?15, payments_json=?16,
-                edit_count = edit_count + 1
+                pair_discount=?17, edit_count = edit_count + 1
              WHERE id = ?1",
             params![
                 id,
@@ -882,7 +928,8 @@ impl Store {
                 c.box_discount,
                 serde_json::to_string(&c.packing)?,
                 serde_json::to_string(&c.boxes)?,
-                serde_json::to_string(&c.payments)?
+                serde_json::to_string(&c.payments)?,
+                c.pair_discount
             ],
         )?;
         tx.execute("DELETE FROM transaction_lines WHERE txn_id = ?1", [id])?;
@@ -1030,6 +1077,7 @@ impl Store {
             s.subtotal += t.subtotal;
             s.discount_total += t.discount_total;
             s.box_discount += t.box_discount;
+            s.pair_discount += t.pair_discount;
             s.total += t.total;
             for b in &t.boxes {
                 let (s1, s2, v) = box_entry(b.size, &b.kind);
@@ -1196,7 +1244,8 @@ fn parse_line((txn_id, mut line, json): LineRow) -> Result<(i64, TxnLine)> {
 const TXN_COLS: &str =
     "id, txn_no, business_date, created_at, updated_at, status, channel, payment,
     ref_no, note, cashier, pos_no, subtotal, line_discount, order_discount, discount_total, total,
-    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json, payments_json";
+    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json, payments_json,
+    pair_discount";
 
 fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
     Ok(Transaction {
@@ -1225,6 +1274,7 @@ fn row_to_txn(r: &Row<'_>) -> rusqlite::Result<Transaction> {
         packing: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or_default(),
         boxes: serde_json::from_str(&r.get::<_, String>(22)?).unwrap_or_default(),
         payments: serde_json::from_str(&r.get::<_, String>(23)?).unwrap_or_default(),
+        pair_discount: r.get(24)?,
     })
 }
 
@@ -1746,7 +1796,8 @@ mod tests {
             .execute_batch(
                 "UPDATE products SET name = '自訂甜甜圈' WHERE name = '抹茶甜甜圈';
                  ALTER TABLE products DROP COLUMN short_name;
-                 ALTER TABLE transactions DROP COLUMN payments_json;",
+                 ALTER TABLE transactions DROP COLUMN payments_json;
+                 ALTER TABLE transactions DROP COLUMN pair_discount;",
             )
             .unwrap();
         s.conn.pragma_update(None, "user_version", 2).unwrap();
@@ -1812,12 +1863,76 @@ mod tests {
         s.conn
             .execute_batch(
                 "UPDATE products SET is_plain = 0;
-                 ALTER TABLE transactions DROP COLUMN payments_json;",
+                 UPDATE settings SET value = json_remove(value, '$.pairCategoryId', '$.pairDiscount')
+                  WHERE key = 'box_rules';
+                 ALTER TABLE transactions DROP COLUMN payments_json;
+                 ALTER TABLE transactions DROP COLUMN pair_discount;",
             )
             .unwrap();
         s.conn.pragma_update(None, "user_version", 3).unwrap();
         let s = Store::init(s.conn).unwrap();
         assert_eq!(plain_names(&s), ["原味糖霜甜甜圈"]);
+        // 升級時搭配優惠指向「期間限定」、每組 $15
+        let rules = s.box_rules().unwrap();
+        let limited = s
+            .catalog()
+            .unwrap()
+            .categories
+            .into_iter()
+            .find(|c| c.name == "期間限定");
+        assert_eq!(rules.pair_category_id, limited.map(|c| c.id));
+        assert_eq!(rules.pair_discount, 15);
+    }
+
+    #[test]
+    fn pair_discount_is_stored_and_reported() {
+        let mut s = Store::open_in_memory().unwrap();
+        let catalog = s.catalog().unwrap();
+        let ctx = s.pricing_context().unwrap();
+        assert!(!ctx.pair_items.is_empty());
+        let lim = catalog
+            .products
+            .iter()
+            .find(|p| p.name == "焦糖麋鹿")
+            .unwrap();
+        let latte = catalog.products.iter().find(|p| p.name == "拿鐵").unwrap();
+        let big = latte
+            .variants
+            .iter()
+            .find(|v| v.size == "L" && v.temp == "冰")
+            .unwrap();
+        let line = |id, name: String, price, qty| DraftLine {
+            product_id: id,
+            name,
+            unit_price: price,
+            qty,
+            discount: 0,
+            is_comp: false,
+            combo_size: 0,
+            components: vec![],
+        };
+        let draft = OrderDraft {
+            lines: vec![
+                line(lim.id, lim.name.clone(), lim.price, 2),
+                line(latte.id, variant_name(&latte.name, big), big.price, 2),
+            ],
+            order_discount: 0,
+            packing: Packing::default(),
+            channel: "takeout".into(),
+            payment: "cash".into(),
+            payments: vec![],
+            ref_no: String::new(),
+            note: String::new(),
+        };
+        let t = s.checkout(&draft, at(3, 10)).unwrap();
+        assert_eq!(t.pair_discount, 30);
+        assert_eq!(t.total, lim.price * 2 + big.price * 2 - 30);
+        let got = s.get_transaction(t.id).unwrap();
+        assert_eq!(got.pair_discount, 30);
+        let sum = s
+            .summary_between(&t.business_date, &t.business_date)
+            .unwrap();
+        assert_eq!(sum.pair_discount, 30);
     }
 
     #[test]

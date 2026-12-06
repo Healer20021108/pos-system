@@ -200,6 +200,10 @@ pub fn build_report(
         ("原價合計", Cell::Money(summary.subtotal)),
         ("品項折扣／招待", Cell::Money(-sum(|t| t.line_discount))),
         ("盒裝優惠", Cell::Money(-summary.box_discount)),
+        (
+            "搭配優惠（期間限定＋大杯飲品）",
+            Cell::Money(-summary.pair_discount),
+        ),
         ("整筆折扣", Cell::Money(-sum(|t| t.order_discount))),
         ("銷售金額", Cell::Money(summary.total)),
         ("招待件數", Cell::Num(summary.comp_qty)),
@@ -453,6 +457,7 @@ pub fn build_report(
                 Cell::Money(t.subtotal),
                 Cell::Money(-t.line_discount),
                 Cell::Money(-t.box_discount),
+                Cell::Money(-t.pair_discount),
                 Cell::Money(-t.order_discount),
                 Cell::Money(t.total),
                 text(&t.ref_no),
@@ -481,6 +486,7 @@ pub fn build_report(
             col("原價", 10.0),
             col("品項折扣", 10.0),
             col("盒裝優惠", 10.0),
+            col("搭配優惠", 10.0),
             col("整筆折扣", 10.0),
             col("應收", 10.0),
             col("百貨單號", 16.0),
@@ -940,8 +946,8 @@ mod tests {
         assert_eq!(r.txns.rows[0][0], text("20261201-0001"));
         assert_eq!(r.txns.rows[2][3], text("已刪除"));
         assert_eq!(r.txns.rows[2][5], text("epay"));
-        assert_eq!(r.txns.rows[2][18], text("客人取消"));
-        assert_eq!(r.txns.rows[1][14], text("預訂"));
+        assert_eq!(r.txns.rows[2][19], text("客人取消"));
+        assert_eq!(r.txns.rows[1][15], text("預訂"));
         assert_eq!(r.lines.rows.len(), 3);
         assert!(r.lines.rows.iter().all(|row| row[6] != text("抹茶甜甜圈")));
         assert_eq!(

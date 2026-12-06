@@ -71,6 +71,21 @@ function boxPriceText(b) {
  * 一列品項。qty 有值時表示只顯示這個品項的一部分（裝在某一盒或剩下散裝的顆數），
  * 金額為單價×顆數（可裝盒的品項都沒有折扣）。
  */
+/** 數量欄的－／＋：直接調整該品項數量（數量 1 時－停用，要刪除請按「移除」） */
+function qtyBtn(l, delta, disabled) {
+  return h('button', {
+    class: 'qty-btn', type: 'button', disabled,
+    'aria-label': `${l.name} 數量${delta > 0 ? '加' : '減'} 1`,
+    title: delta > 0 ? '數量＋1' : '數量－1（數量為 1 時請按「移除」）',
+    onclick: (e) => {
+      e.stopPropagation();
+      select(l.uid);
+      const er = changeQty(delta);
+      if (er) toast(er, 'warn');
+    },
+  }, delta > 0 ? '+' : '−');
+}
+
 function lineEl(l, i, { qty = null, cls = '', seg = null } = {}) {
   const selected = l.uid === state.selected;
   const tags = [];
@@ -85,7 +100,11 @@ function lineEl(l, i, { qty = null, cls = '', seg = null } = {}) {
     onclick: () => { if (!selected) { select(l.uid); emit(); } },
   },
     h('td', {}, h('div', { class: 'cell-name' }, h('span', { class: 'line-name' }, l.name), tags)),
-    h('td', { class: 'num', title: qty != null ? `此品項共 ${l.qty}` : null }, money(qty ?? l.qty)),
+    h('td', { class: 'qty', title: qty != null ? `此品項共 ${l.qty}（＋／−調整整個品項）` : null },
+      h('div', { class: 'qty-cell' },
+        qtyBtn(l, -1, l.qty <= 1),
+        h('span', { class: 'qty-num' }, money(qty ?? l.qty)),
+        qtyBtn(l, 1, l.qty >= MAX_QTY))),
     h('td', { class: 'num' }, dollars(l.unitPrice)),
     h('td', { class: 'num line-amt' }, dollars(qty != null ? l.unitPrice * qty : l.lineTotal)),
   );
@@ -163,10 +182,11 @@ function renderCart() {
   // 金額
   $('t-sub').textContent = dollars(c.subtotal);
   // 沒有任何優惠時小計＝應收，不重複顯示
-  $('sum-sub').hidden = !(c.boxDiscount || c.lineDiscount || c.orderDiscount);
+  $('sum-sub').hidden = !(c.boxDiscount || c.pairDiscount || c.lineDiscount || c.orderDiscount);
   const discRow = (label, amount, cls = '') => h('div', { class: `sum-row ${cls}` }, h('span', {}, label), h('span', {}, `−${dollars(amount)}`));
   $('sum-discounts').replaceChildren(...[
     c.boxDiscount ? discRow('盒裝優惠', c.boxDiscount, 'save') : null,
+    c.pairDiscount ? discRow(`期間限定＋大杯飲品 ×${c.pairCount}`, c.pairDiscount, 'save') : null,
     c.lineDiscount ? discRow('折扣／招待', c.lineDiscount) : null,
     c.orderDiscount ? discRow(`整筆 ${discountLabel(state.orderDiscount)}`, c.orderDiscount) : null,
   ].filter(Boolean));

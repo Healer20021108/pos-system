@@ -2,12 +2,12 @@
 //!
 //! 前端畫面也會即時計算金額，但入帳時一律以這裡的結果為準。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::boxes::{self, Unit};
 use crate::error::{PosError, Result};
 use crate::model::{
-    box_deal_applies, BoxResult, BoxRules, OrderDraft, Packing, PaymentPart, TxnLine,
+    box_deal_applies, BoxResult, BoxRules, OrderDraft, PackPlan, Packing, PaymentPart, TxnLine,
 };
 
 /// 計算盒裝優惠所需的商品資訊。
@@ -16,6 +16,10 @@ pub struct PricingContext {
     pub rules: BoxRules,
     /// 可裝盒的商品：品號 → 是否為原味。
     pub boxable: HashMap<i64, bool>,
+    /// 搭配優惠分類（期間限定）中的商品。
+    pub pair_items: HashSet<i64>,
+    /// 大杯飲品：（品號, 規格品名），例如 (拿鐵, 「拿鐵（冰・L）」)。
+    pub large_drinks: HashSet<(i64, String)>,
 }
 
 /// 單一品項數量上限，防止誤按造成異常數量（例如 1111）。
@@ -31,6 +35,10 @@ pub struct Computed {
     pub subtotal: i64,
     pub line_discount: i64,
     pub box_discount: i64,
+    /// 搭配優惠（期間限定＋大杯飲品）。
+    pub pair_discount: i64,
+    /// 搭配成功的組數。
+    pub pair_count: i64,
     pub order_discount: i64,
     pub discount_total: i64,
     pub total: i64,
@@ -123,6 +131,7 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
     let line_discount: i64 = lines.iter().map(|l| l.discount).sum();
 
     // 盒裝優惠：可裝盒、未打折、非招待的品項才計入；外送平台不適用盒裝優惠（一律單點價）
+    // 搭配優惠：期間限定每顆可搭一杯大杯飲品折抵，不與盒裝疊加（同樣只算未打折、非招待的品項）
     let box_deal = box_deal_applies(&draft.channel);
     let packing = if box_deal {
         draft.packing.clone()
@@ -130,20 +139,35 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         Packing::default()
     };
     let mut units = Vec::new();
+    let mut pair_units = Vec::new(); // 可裝盒的期間限定
+    let mut pair_loose = 0; // 不可裝盒的期間限定（搭配不影響盒裝）
+    let mut drinks = 0;
     for l in lines.iter().filter(|_| box_deal) {
-        let Some(&plain) = ctx.boxable.get(&l.product_id) else {
-            continue;
-        };
         if l.is_comp || l.discount > 0 || l.combo_size > 0 {
             continue;
         }
+        if ctx.large_drinks.contains(&(l.product_id, l.name.clone())) {
+            drinks += l.qty;
+        }
+        let pairable = ctx.pair_items.contains(&l.product_id);
+        let Some(&plain) = ctx.boxable.get(&l.product_id) else {
+            if pairable {
+                pair_loose += l.qty;
+            }
+            continue;
+        };
         for _ in 0..l.qty {
-            units.push(Unit {
+            let u = Unit {
                 product_id: l.product_id,
                 name: l.name.clone(),
                 price: l.unit_price,
                 plain,
-            });
+            };
+            if pairable {
+                pair_units.push(u);
+            } else {
+                units.push(u);
+            }
         }
     }
     let three_boxes: i64 = match ctx.rules.three_box_product_id {
@@ -154,9 +178,24 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
             .sum(),
         _ => 0,
     };
-    let plan = boxes::plan(&units, &ctx.rules, &packing, three_boxes)?;
+    let pair_amount = if ctx.rules.pair_category_id.is_some() {
+        ctx.rules.pair_discount.max(0)
+    } else {
+        0
+    };
+    let (plan, pair_count) = plan_with_pairs(
+        units,
+        pair_units,
+        pair_loose,
+        if pair_amount > 0 { drinks } else { 0 },
+        pair_amount,
+        &ctx.rules,
+        &packing,
+        three_boxes,
+    )?;
     let box_discount = plan.discount;
-    let after_lines = subtotal - line_discount - box_discount;
+    let pair_discount = pair_count * pair_amount;
+    let after_lines = subtotal - line_discount - box_discount - pair_discount;
     if draft.order_discount < 0 {
         return Err(PosError::invalid("整筆折扣不可為負數"));
     }
@@ -176,8 +215,10 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         subtotal,
         line_discount,
         box_discount,
+        pair_discount,
+        pair_count,
         order_discount: draft.order_discount,
-        discount_total: line_discount + box_discount + draft.order_discount,
+        discount_total: line_discount + box_discount + pair_discount + draft.order_discount,
         total,
         item_qty,
         packing,
@@ -185,6 +226,56 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         payment,
         payments,
     })
+}
+
+/// 盒裝方案＋搭配優惠：不疊加，找出兩者合計折扣最多的組合（相同時多搭配）。
+///
+/// 不可裝盒的期間限定先拿去搭配；再依序把可裝盒的期間限定（散裝價低的先）移出盒裝改為搭配，
+/// 逐一比較。指定裝盒時，盒數湊不齊的組合略過；全部都不行時回報原本（不搭配）的錯誤。
+#[allow(clippy::too_many_arguments)]
+fn plan_with_pairs(
+    units: Vec<Unit>,
+    mut pair_units: Vec<Unit>,
+    pair_loose: i64,
+    drinks: i64,
+    amount: i64,
+    rules: &BoxRules,
+    packing: &Packing,
+    three_boxes: i64,
+) -> Result<(PackPlan, i64)> {
+    let tier = rules.tier_price;
+    pair_units.sort_by(|a, b| {
+        a.price
+            .min(tier)
+            .cmp(&b.price.min(tier))
+            .then(a.price.cmp(&b.price))
+            .then(b.product_id.cmp(&a.product_id))
+    });
+    let max_pairs = drinks.min(pair_loose + pair_units.len() as i64).max(0);
+    let free = pair_loose.min(max_pairs);
+    let movable = (max_pairs - free) as usize;
+    let mut best: Option<(i64, PackPlan, i64)> = None;
+    let mut first_err = None;
+    for j in 0..=movable {
+        let mut pool = units.clone();
+        pool.extend_from_slice(&pair_units[j..]);
+        match boxes::plan(&pool, rules, packing, three_boxes) {
+            Ok(p) => {
+                let pairs = free + j as i64;
+                let saved = p.discount + pairs * amount;
+                if best.as_ref().is_none_or(|b| saved >= b.0) {
+                    best = Some((saved, p, pairs));
+                }
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    match best {
+        Some((_, p, pairs)) => Ok((p, pairs)),
+        None => Err(first_err.unwrap_or_else(|| PosError::invalid("無法計算裝盒方式"))),
+    }
 }
 
 /// 整理付款方式：同一種合併、去掉空白；各筆金額需大於 0 且合計等於應收金額。
@@ -274,7 +365,76 @@ mod tests {
             },
             // 1 = $47 甜甜圈、2 = 原味
             boxable: HashMap::from([(1, false), (2, true)]),
+            ..PricingContext::default()
         }
+    }
+
+    /// 5 = $60 期間限定（可裝盒、可搭配）；6 = 拿鐵，大杯為「拿鐵（冰・L）」
+    fn pair_ctx() -> PricingContext {
+        PricingContext {
+            rules: BoxRules {
+                pair_category_id: Some(4),
+                ..BoxRules::default()
+            },
+            boxable: HashMap::from([(1, false), (2, true), (5, false)]),
+            pair_items: HashSet::from([5]),
+            large_drinks: HashSet::from([(6, "拿鐵（冰・L）".to_string())]),
+        }
+    }
+
+    fn limited(qty: i64) -> DraftLine {
+        DraftLine {
+            product_id: 5,
+            name: "焦糖麋鹿".into(),
+            ..line(60, qty)
+        }
+    }
+
+    fn latte(size: &str, qty: i64) -> DraftLine {
+        DraftLine {
+            product_id: 6,
+            name: format!("拿鐵（冰・{size}）"),
+            ..line(110, qty)
+        }
+    }
+
+    #[test]
+    fn limited_with_large_drink_gets_pair_discount() {
+        let ctx = pair_ctx();
+        let run = |lines: Vec<DraftLine>| compute(&draft(lines), &ctx).unwrap();
+
+        // 一顆配一杯，無上限；組數取兩者較少的一方
+        let c = run(vec![limited(1), latte("L", 1)]);
+        assert_eq!(
+            (c.pair_count, c.pair_discount, c.total),
+            (1, 15, 60 + 110 - 15)
+        );
+        assert_eq!(run(vec![limited(3), latte("L", 2)]).pair_count, 2);
+        assert_eq!(run(vec![limited(2), latte("L", 5)]).pair_count, 2);
+
+        // 中杯不算；打折或招待的飲品不算
+        assert_eq!(run(vec![limited(1), latte("M", 1)]).pair_discount, 0);
+        let mut d = latte("L", 1);
+        d.discount = 10;
+        assert_eq!(run(vec![limited(1), d]).pair_discount, 0);
+
+        // 不與盒裝疊加，選划算的：6 顆期間限定裝盒只省 $22，搭 6 杯省 $90
+        let c = run(vec![limited(6), latte("L", 6)]);
+        assert_eq!((c.pair_count, c.box_discount, c.boxes.len()), (6, 0, 0));
+        assert_eq!(c.discount_total, 90);
+
+        // 5 顆甜甜圈＋1 顆期間限定湊成 6 入盒（省 $22）比搭配（省 $15）划算
+        let c = run(vec![line(47, 5), limited(1), latte("L", 1)]);
+        assert_eq!((c.pair_count, c.box_discount), (0, 22));
+
+        // 外送平台不適用
+        let mut d = draft(vec![limited(1), latte("L", 1)]);
+        d.channel = "ubereats".into();
+        assert_eq!(compute(&d, &ctx).unwrap().pair_discount, 0);
+
+        // 未設定搭配分類時不使用
+        let c = compute(&draft(vec![limited(1), latte("L", 1)]), &box_ctx()).unwrap();
+        assert_eq!(c.pair_discount, 0);
     }
 
     #[test]

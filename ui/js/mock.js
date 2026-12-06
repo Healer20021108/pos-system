@@ -2,7 +2,8 @@
 // 正式使用請執行桌面程式，資料會存在本機 SQLite 資料庫。
 
 import { todayStr } from './util.js';
-import { plan, BoxError } from './boxes.js';
+import { BoxError } from './boxes.js';
+import { collectUnits, planWithPairs, PAIR_DRINK_SIZE, drinkKey } from './pairdeal.js';
 
 const KEY = 'pos-demo-db-v2';
 const MAX_QTY = 999;
@@ -72,6 +73,8 @@ function seed() {
       tierPrice: 47,
       boxes: [{ size: 12, price: 460, plainPrice: 400 }, { size: 6, price: 260, plainPrice: 220 }],
       threeBoxProductId: products.find((p) => p.name === '三入盒').id,
+      pairCategoryId: cats.find((c) => c.name === '期間限定')?.id ?? null,
+      pairDiscount: 15,
     },
     transactions: [], audit: [], nextId: 1000,
   };
@@ -88,6 +91,11 @@ function load() {
   // 原味由程式固定（與 Rust 端升級相同）：不小心取消過的補回
   if (!d.products.some((p) => p.isPlain)) for (const p of d.products) if (p.name === PLAIN_DONUT) p.isPlain = true;
   for (const p of d.products) p.nameLocked = isLockedName(p.name);
+  // 期間限定搭配優惠（與 Rust 端升級相同）
+  if (d.boxRules.pairCategoryId === undefined) {
+    d.boxRules.pairCategoryId = d.categories.find((c) => c.name === '期間限定')?.id ?? null;
+    d.boxRules.pairDiscount = 15;
+  }
   return d;
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
@@ -139,27 +147,34 @@ function compute(d) {
   const boxable = new Map(db.products
     .filter((p) => boxCats.has(p.categoryId) && !p.variants?.length && !p.comboSize)
     .map((p) => [p.id, !!p.isPlain]));
-  const units = [];
-  const boxDeal = !NO_BOX_DEAL_CHANNELS.includes(d.channel);
-  for (const l of lines) {
-    if (!boxDeal) break; // 外送平台不適用盒裝優惠
-    if (!boxable.has(l.productId) || l.isComp || l.discount > 0 || l.comboSize > 0) continue;
-    for (let i = 0; i < l.qty; i++) units.push({ productId: l.productId, name: l.name, price: l.unitPrice, plain: boxable.get(l.productId) });
-  }
+  const pairCat = db.boxRules.pairCategoryId;
+  const pairItems = new Set(db.products
+    .filter((p) => pairCat != null && p.categoryId === pairCat && !p.variants?.length && !p.comboSize).map((p) => p.id));
+  const largeDrinks = new Set(db.products.flatMap((p) => (p.variants || [])
+    .filter((v) => v.size === PAIR_DRINK_SIZE)
+    .map((v) => drinkKey(p.id, `${p.name}（${[v.temp, v.size].filter(Boolean).join('・')}）`))));
+  const boxDeal = !NO_BOX_DEAL_CHANNELS.includes(d.channel); // 外送平台不適用盒裝與搭配優惠
+  const groups = boxDeal ? collectUnits(lines, { boxable, pairItems, largeDrinks })
+    : { units: [], pairUnits: [], pairLoose: 0, drinks: 0 };
   const threeId = db.boxRules.threeBoxProductId;
   const threeBoxes = !boxDeal ? 0 : lines.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
   const packing = boxDeal && d.packing?.mode === 'manual' ? { mode: 'manual', counts: d.packing.counts || [] } : { mode: 'auto', counts: [] };
   let p;
-  try { p = plan(units, db.boxRules, packing, threeBoxes); } catch (e) { fail(e instanceof BoxError ? e.message : String(e)); }
+  let pairDiscount = 0;
+  try {
+    const r = planWithPairs(groups, db.boxRules, packing, threeBoxes);
+    p = r.plan;
+    pairDiscount = r.pairs * r.amount;
+  } catch (e) { fail(e instanceof BoxError ? e.message : String(e)); }
 
-  const afterLines = subtotal - lineDiscount - p.discount;
+  const afterLines = subtotal - lineDiscount - p.discount - pairDiscount;
   if (d.orderDiscount < 0 || d.orderDiscount > afterLines) fail('整筆折扣不正確');
   const total = afterLines - d.orderDiscount;
   const payments = splitPayments(d, total);
   return {
     payment: mainPayment(payments), payments,
-    lines, subtotal, lineDiscount, boxDiscount: p.discount, orderDiscount: d.orderDiscount,
-    discountTotal: lineDiscount + p.discount + d.orderDiscount,
+    lines, subtotal, lineDiscount, boxDiscount: p.discount, pairDiscount, orderDiscount: d.orderDiscount,
+    discountTotal: lineDiscount + p.discount + pairDiscount + d.orderDiscount,
     total,
     itemQty: lines.reduce((s, l) => s + l.qty, 0),
     packing, boxes: p.boxes,
@@ -210,6 +225,8 @@ const handlers = {
   save_box_rules: ({ rules }) => {
     if (!(rules.tierPrice >= 1)) fail('基準價需大於 0');
     if (rules.threeBoxProductId != null && !db.products.some((p) => p.id === rules.threeBoxProductId)) fail('找不到指定的三入盒商品');
+    if (rules.pairCategoryId != null && !db.categories.some((c) => c.id === rules.pairCategoryId)) fail('找不到搭配優惠的分類');
+    if (!(Number.isInteger(rules.pairDiscount) && rules.pairDiscount >= 0)) fail('搭配優惠金額不正確');
     db.boxRules = { ...rules, boxes: [...rules.boxes].sort((a, b) => b.size - a.size) };
     return db.boxRules;
   },
@@ -414,11 +431,11 @@ const handlers = {
         u.count += 1; u.amount += b.price; u.discount += b.discount;
       }
     }
-    const sum = (k) => ok.reduce((s, t) => s + t[k], 0);
+    const sum = (k) => ok.reduce((s, t) => s + (t[k] || 0), 0);
     return {
       businessDate: from, endDate: to, txnCount: ok.length, voidedCount: all.length - ok.length,
       itemQty: sum('itemQty'), subtotal: sum('subtotal'), discountTotal: sum('discountTotal'), total: sum('total'),
-      compQty, boxDiscount: sum('boxDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: [...byPayment.values()].sort((a, b) => a.key.localeCompare(b.key)),
+      compQty, boxDiscount: sum('boxDiscount'), pairDiscount: sum('pairDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: [...byPayment.values()].sort((a, b) => a.key.localeCompare(b.key)),
       boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || (kindOrder[a.kind] ?? 2) - (kindOrder[b.kind] ?? 2)),
       byCheckout: [...checkouts.values()].sort((a, b) => a.payment.localeCompare(b.payment) || a.channel.localeCompare(b.channel)),
       byHour: [...hours.values()].sort((a, b) => a.hour - b.hour),

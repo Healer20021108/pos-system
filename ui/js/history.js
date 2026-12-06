@@ -464,6 +464,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
           h('span', {}, `原價 ${money(t.subtotal)}`),
           t.discountTotal ? h('span', { style: { color: 'var(--danger)' } }, `折扣 -${money(t.discountTotal)}`) : null,
           t.boxDiscount ? h('span', { class: 'muted' }, `（含盒裝優惠 ${money(t.boxDiscount)}）`) : null,
+          t.pairDiscount ? h('span', { class: 'muted' }, `（含期間限定搭配優惠 ${money(t.pairDiscount)}）`) : null,
           t.orderDiscount ? h('span', { class: 'muted' }, `（含整筆折扣 ${money(t.orderDiscount)}）`) : null,
           h('span', {}, '應收 ', h('b', {}, dollars(t.total))),
         ),
@@ -595,6 +596,7 @@ function renderReport(s) {
         h('td', {}, boxKeyLabel(b.key)), h('td', { class: 'num' }, money(b.count)),
         h('td', { class: 'num' }, dollars(b.amount)), h('td', { class: 'num save' }, b.discount ? `−${dollars(b.discount)}` : ''))),
       ['合計', money(boxes.reduce((n, b) => n + b.count, 0)), dollars(boxes.reduce((n, b) => n + b.amount, 0)), s.boxDiscount ? `−${dollars(s.boxDiscount)}` : '']),
+    s.pairDiscount ? h('div', { class: 'pair-note' }, h('span', {}, '期間限定＋大杯飲品搭配優惠'), h('b', { class: 'save' }, `−${dollars(s.pairDiscount)}`)) : null,
     h('div', { class: 'help', style: { marginTop: '8px' } }, '金額為盒內品項實收（盒價）；三入盒的盒費記在「包材 → 三入盒」品項中'));
 
   // 時段帳：每小時結了幾筆、細項總個數、結帳總金額

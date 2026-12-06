@@ -168,6 +168,7 @@ export function openCheckoutDialog() {
       sumRow('原價合計', dollars(c.subtotal)),
       c.lineDiscount ? sumRow('品項折扣／招待', minus(c.lineDiscount), 'neg') : null,
       c.boxes.map((b) => sumRow(`盒裝優惠　${boxLabel(b)}`, minus(b.discount), 'neg')),
+      c.pairDiscount ? sumRow(`期間限定＋大杯飲品 ×${c.pairCount}`, minus(c.pairDiscount), 'neg') : null,
       c.orderDiscount ? sumRow('整筆折扣', minus(c.orderDiscount), 'neg') : null,
       sumRow('應收', dollars(total), 'po-total'),
     ),

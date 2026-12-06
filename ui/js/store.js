@@ -4,6 +4,7 @@
 import { MAX_QTY, CHANNELS, boxDealApplies } from './config.js';
 import { uid } from './util.js';
 import { computeCart, AUTO_PACKING } from './calc.js';
+import { PAIR_DRINK_SIZE, drinkKey } from './pairdeal.js';
 
 const CART_KEY = 'pos-cart-v1';
 const HELD_KEY = 'pos-held-v1';
@@ -71,17 +72,23 @@ export const productsOf = (catId) =>
   state.catalog.products.filter((p) => p.active && p.categoryId === catId);
 export const productColor = (p) => p.color || categoryById(p.categoryId)?.color || '#6b7280';
 
-/** 盒裝計價需要的商品資訊（與 Rust 端 Store::pricing_context 相同） */
+/** 盒裝與搭配優惠需要的商品資訊（與 Rust 端 Store::pricing_context 相同） */
 export function pricingContext() {
   const cats = new Set(state.catalog.categories.filter((c) => c.boxable).map((c) => c.id));
   const boxable = new Map();
+  const pairItems = new Set();
+  const largeDrinks = new Set();
+  const pairCat = state.boxRules.pairCategoryId;
   let plainPrice = null;
   for (const p of state.catalog.products) {
-    if (!cats.has(p.categoryId) || p.variants?.length || p.comboSize > 0) continue;
+    for (const v of p.variants || []) if (v.size === PAIR_DRINK_SIZE) largeDrinks.add(drinkKey(p.id, variantName(p, v)));
+    if (p.variants?.length || p.comboSize > 0) continue;
+    if (pairCat != null && p.categoryId === pairCat) pairItems.add(p.id);
+    if (!cats.has(p.categoryId)) continue;
     boxable.set(p.id, !!p.isPlain);
     if (p.isPlain && p.active && plainPrice == null) plainPrice = p.price;
   }
-  return { rules: state.boxRules, boxable, plainPrice };
+  return { rules: state.boxRules, boxable, plainPrice, pairItems, largeDrinks };
 }
 
 /**

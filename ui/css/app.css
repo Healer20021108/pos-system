@@ -210,7 +210,7 @@ button:disabled { cursor: not-allowed; }
   width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0;
   font-size: 14px; line-height: 18px; font-variant-numeric: tabular-nums;
 }
-.col-qty { width: 46px; }
+.col-qty { width: 104px; }
 .col-unit { width: 62px; }
 .col-amt { width: 76px; }
 .cart-table th, .cart-table td {
@@ -219,6 +219,18 @@ button:disabled { cursor: not-allowed; }
 }
 .cart-table th:first-child, .cart-table td:first-child { border-left: 1px solid var(--border); }
 .cart-table .num { text-align: right; }
+/* 數量欄：數字置中，左右－／＋直接調整數量 */
+.cart-table th.qty { text-align: center; }
+.cart-table td.qty { padding: 2px 4px; }
+.qty-cell { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.qty-num { min-width: 28px; text-align: center; }
+.qty-btn {
+  flex: none; width: 28px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface); color: var(--text); font-family: inherit; font-size: 17px; font-weight: 600; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.qty-btn:active:not(:disabled) { background: var(--surface-3); }
+.qty-btn:disabled { opacity: .35; cursor: default; }
 .cart-table thead th {
   position: sticky; top: 0; z-index: 1;
   background: var(--surface-2); color: var(--muted); border-top: 1px solid var(--border);
@@ -816,6 +828,8 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
 .report { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 16px; align-items: start; height: 100%; overflow: auto; }
 .report-card { padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .report-card h4 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.report-card .pair-note { display: flex; justify-content: space-between; margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--bg-soft, #f5f5f4); }
+.report-card .pair-note .save { color: var(--ok); }
 .report-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .report .detail-lines tfoot td { font-weight: 700; color: var(--text); border-top: 2px solid var(--border-strong); }
 .report .detail-lines .group-row td { font-weight: 650; background: var(--surface-2); color: var(--text); }
@@ -920,6 +934,13 @@ mark.hit { padding: 0 3px; border-radius: 4px; background: var(--accent-soft); c
   .prod-short .prod-name { font-size: 28px; }
   .order-head { padding: 12px 12px 6px; }
   .order-foot { padding: 8px 12px 12px; }
+  /* 點單區較窄：數量欄縮小，讓品名（含飲品規格）完整顯示 */
+  .col-qty { width: 86px; }
+  .col-unit { width: 54px; }
+  .cart-table td.qty { padding: 2px 3px; }
+  .qty-cell { gap: 2px; }
+  .qty-btn { width: 25px; }
+  .qty-num { min-width: 24px; }
 }
 @media (max-width: 960px) {
   .topnav .ghost > span { display: none; }

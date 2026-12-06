@@ -161,6 +161,7 @@ pub(crate) fn insert_sample_catalog(store: &mut Store) -> Result<()> {
 
     store.save_box_rules(&BoxRules {
         three_box_product_id: Some(three_box.id),
+        pair_category_id: Some(limited),
         ..BoxRules::default()
     })?;
     Ok(())
