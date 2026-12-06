@@ -13,6 +13,7 @@ import {
   resetCart, loadForEdit, currentCart, threeBoxQty, pieceCount, heldOrders, holdCart, holdError, takeHeld, loadHeld, setLineDiscount, splitSelected,
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
+import { segmentCart } from './cartsegs.js';
 import { openPackingDialog } from './packing.js';
 import { openVariantDialog, tempTag } from './variant.js';
 import { openCheckoutDialog, quickCheckout, directPayment } from './checkout.js';
@@ -66,22 +67,54 @@ function boxPriceText(b) {
 }
 
 /** 訂單明細一列：品名（標籤）｜數量｜單價｜金額 */
-function lineEl(l, i) {
+/**
+ * 一列品項。qty 有值時表示只顯示這個品項的一部分（裝在某一盒或剩下散裝的顆數），
+ * 金額為單價×顆數（可裝盒的品項都沒有折扣）。
+ */
+function lineEl(l, i, { qty = null, cls = '', seg = null } = {}) {
   const selected = l.uid === state.selected;
   const tags = [];
   if (l.isComp) tags.push(h('span', { class: 'tag tag-comp' }, '招待'));
   else if (l.discount) tags.push(h('span', { class: 'tag tag-disc' }, discountLabel(state.lines[i].discount)));
   if (l.comboSize) tags.push(h('span', { class: 'tag' }, `${l.comboSize} 件組合`));
   return h('tr', {
-    class: ['line', selected ? 'selected' : '', l.uid === state.flash ? 'flash' : ''].join(' '),
+    class: ['line', selected ? 'selected' : '', l.uid === state.flash ? 'flash' : '', cls].join(' '),
+    'data-uid': l.uid,
+    'data-seg': seg ?? '',
     title: l.comboSize ? `${l.name}：${componentsText(l.components)}` : l.name,
     onclick: () => { if (!selected) { select(l.uid); emit(); } },
   },
     h('td', {}, h('div', { class: 'cell-name' }, h('span', { class: 'line-name' }, l.name), tags)),
-    h('td', { class: 'num' }, money(l.qty)),
+    h('td', { class: 'num', title: qty != null ? `此品項共 ${l.qty}` : null }, money(qty ?? l.qty)),
     h('td', { class: 'num' }, dollars(l.unitPrice)),
-    h('td', { class: 'num line-amt' }, dollars(l.lineTotal)),
+    h('td', { class: 'num line-amt' }, dollars(qty != null ? l.unitPrice * qty : l.lineTotal)),
   );
+}
+
+/**
+ * 有裝盒時依盒子分段：同一盒的品項排在一起，最後一列是該盒的盒型與優惠，
+ * 各段深灰／淺灰交替；沒裝盒的品項（白底）排在最後。
+ */
+function segmentedRows(c) {
+  const { segments, loose } = segmentCart(c.lines, c.boxes);
+  const idx = new Map(c.lines.map((l, i) => [l.uid, i]));
+  const rows = [];
+  segments.forEach(({ box, rows: items }, n) => {
+    const tone = n % 2 ? 'seg-light' : 'seg-dark';
+    for (const r of items) rows.push(lineEl(r.line, idx.get(r.line.uid), { qty: r.qty, cls: tone, seg: n }));
+    const three = box.kind === 'three';
+    rows.push(h('tr', {
+      class: `box-line seg-end ${tone}`, 'data-seg': n, onclick: onPacking,
+      title: three ? '三入盒的甜甜圈以原價計，盒費見「三入盒」品項（點一下調整裝盒方式）'
+        : `${boxPriceText(box)}：${componentsText(box.items)}\n（點一下調整裝盒方式）`,
+    },
+      h('td', {}, h('div', { class: 'cell-name' }, icon('box', 16), h('span', { class: 'line-name' }, three ? '三入盒（原價）' : boxLabel(box)))),
+      h('td', { class: 'num' }),
+      h('td', { class: 'num' }),
+      h('td', { class: 'num line-amt save' }, box.discount ? `−${dollars(box.discount)}` : '')));
+  });
+  for (const r of loose) rows.push(lineEl(r.line, idx.get(r.line.uid), r.partial ? { qty: r.qty } : {}));
+  return rows;
 }
 
 /** 盒裝優惠：接在品項下方，相同盒型合併成一列（點一下開啟裝盒設定；內容放在滑鼠提示） */
@@ -121,7 +154,7 @@ function boxRows(c) {
 function renderCart() {
   const c = currentCart();
   const body = $('cart-body');
-  body.replaceChildren(...c.lines.map(lineEl), ...boxRows(c));
+  body.replaceChildren(...(c.boxes.length && !c.boxError ? segmentedRows(c) : [...c.lines.map((l, i) => lineEl(l, i)), ...boxRows(c)]));
   $('cart-table').hidden = !body.childElementCount;
   const flashed = state.flash;
   state.flash = null;
@@ -188,7 +221,12 @@ function renderCart() {
 
   // 版面（小計列）都更新完才捲動，否則清單高度還會再變
   // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
-  if (flashed && flashed === state.lines.at(-1)?.uid) $('cart-wrap').scrollTop = $('cart-wrap').scrollHeight;
+  // 有分段時剛加入的品項可能在某一盒裡：先讓該盒的盒型列、再讓品項本身出現在畫面上
+  const flashRow = flashed ? body.querySelector(`.line[data-uid="${flashed}"]`) : null;
+  if (flashRow?.dataset.seg) {
+    body.querySelector(`.seg-end[data-seg="${flashRow.dataset.seg}"]`)?.scrollIntoView({ block: 'nearest' });
+    flashRow.scrollIntoView({ block: 'nearest' });
+  } else if (flashed && flashed === state.lines.at(-1)?.uid) $('cart-wrap').scrollTop = $('cart-wrap').scrollHeight;
   else body.querySelector('.line.selected')?.scrollIntoView({ block: 'nearest' });
 }
 

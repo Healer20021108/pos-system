@@ -251,6 +251,11 @@ button:disabled { cursor: not-allowed; }
 .box-line .icon { flex-shrink: 0; color: var(--muted); }
 .box-line:active td { background: var(--surface-2); }
 .box-error td, .box-error .icon { color: var(--danger); background: var(--danger-soft); }
+/* 依盒子分段：一盒深灰、一盒淺灰交替，每段最後是盒型列並加粗分隔線；散裝品項維持白底 */
+.cart-table tr.seg-dark td { background: #dcd9d6; border-right-color: #cbc7c3; border-bottom-color: #cbc7c3; }
+.cart-table tr.seg-light td { background: #efedeb; border-bottom-color: #dedad6; }
+.cart-table tr.seg-end td { border-bottom: 2px solid #a8a29e; color: var(--text-2); }
+.cart-table tr.line.selected td { background: var(--accent-soft); }
 
 .cart-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
