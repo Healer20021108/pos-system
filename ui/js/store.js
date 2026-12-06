@@ -1,7 +1,7 @@
 // 畫面狀態與購物車操作。每次變更都會存到 localStorage，
 // 程式意外關閉後重新開啟，未結帳的內容會自動恢復。
 
-import { MAX_QTY, CHANNELS } from './config.js';
+import { MAX_QTY, CHANNELS, boxDealApplies } from './config.js';
 import { uid } from './util.js';
 import { computeCart, AUTO_PACKING } from './calc.js';
 
@@ -100,9 +100,12 @@ export function pieceCount(lines = state.lines) {
   return { total: byCat.reduce((s, [, n]) => s + n, 0), byCat };
 }
 
+/** 盒裝計價資訊；外送平台不適用盒裝優惠時為 null（全部以單點價計算） */
+const boxContext = (channel) => (boxDealApplies(channel) ? pricingContext() : null);
+
 /** 依目前狀態計算整筆金額（含盒裝優惠） */
 export const currentCart = (orderDiscount = state.orderDiscount) =>
-  computeCart(state.lines, orderDiscount, { packing: state.packing, ctx: pricingContext() });
+  computeCart(state.lines, orderDiscount, { packing: state.packing, ctx: boxContext(state.channel) });
 
 /** 飲品規格的品名，例如「拿鐵（冰・L）」 */
 export function variantName(p, v) {
@@ -370,7 +373,7 @@ export function loadHeld(order) {
 /** 掛單的金額與件數（以目前的價格規則計算） */
 export function heldSummary(order) {
   const c = computeCart(order.lines || [], order.orderDiscount, {
-    packing: order.packing?.mode ? order.packing : { ...AUTO_PACKING }, ctx: pricingContext(),
+    packing: order.packing?.mode ? order.packing : { ...AUTO_PACKING }, ctx: boxContext(order.channel || CHANNELS[0].code),
   });
   return { total: c.total, itemQty: c.itemQty };
 }

@@ -6,9 +6,15 @@
 export const CHANNELS = [
   { code: 'takeout', label: '外帶' },
   { code: 'dinein', label: '內用', retired: true },
-  { code: 'ubereats', label: 'Uber Eats', payment: 'platform' },
-  { code: 'foodpanda', label: 'foodpanda', payment: 'platform' },
+  { code: 'ubereats', label: 'Uber Eats', payment: 'platform', boxDeal: false },
+  { code: 'foodpanda', label: 'foodpanda', payment: 'platform', boxDeal: false },
 ];
+
+/**
+ * 這個銷售方式是否適用盒裝優惠。外送平台（boxDeal: false）不論幾顆都以單點價計算，
+ * 與 Rust 端 model::NO_BOX_DEAL_CHANNELS 相同。
+ */
+export const boxDealApplies = (channel) => CHANNELS.find((c) => c.code === channel)?.boxDeal !== false;
 
 /** 點單時可選的銷售方式；修改舊交易時保留它原本的銷售方式 */
 export const channelOptions = (current) => CHANNELS.filter((c) => !c.retired || c.code === current);

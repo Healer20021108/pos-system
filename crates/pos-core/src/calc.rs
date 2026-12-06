@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use crate::boxes::{self, Unit};
 use crate::error::{PosError, Result};
-use crate::model::{BoxResult, BoxRules, OrderDraft, Packing, PaymentPart, TxnLine};
+use crate::model::{
+    box_deal_applies, BoxResult, BoxRules, OrderDraft, Packing, PaymentPart, TxnLine,
+};
 
 /// 計算盒裝優惠所需的商品資訊。
 #[derive(Debug, Clone, Default)]
@@ -120,9 +122,15 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
     let subtotal: i64 = lines.iter().map(|l| l.gross).sum();
     let line_discount: i64 = lines.iter().map(|l| l.discount).sum();
 
-    // 盒裝優惠：可裝盒、未打折、非招待的品項才計入
+    // 盒裝優惠：可裝盒、未打折、非招待的品項才計入；外送平台不適用盒裝優惠（一律單點價）
+    let box_deal = box_deal_applies(&draft.channel);
+    let packing = if box_deal {
+        draft.packing.clone()
+    } else {
+        Packing::default()
+    };
     let mut units = Vec::new();
-    for l in &lines {
+    for l in lines.iter().filter(|_| box_deal) {
         let Some(&plain) = ctx.boxable.get(&l.product_id) else {
             continue;
         };
@@ -139,14 +147,14 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         }
     }
     let three_boxes: i64 = match ctx.rules.three_box_product_id {
-        Some(id) => lines
+        Some(id) if box_deal => lines
             .iter()
             .filter(|l| l.product_id == id)
             .map(|l| l.qty)
             .sum(),
-        None => 0,
+        _ => 0,
     };
-    let plan = boxes::plan(&units, &ctx.rules, &draft.packing, three_boxes)?;
+    let plan = boxes::plan(&units, &ctx.rules, &packing, three_boxes)?;
     let box_discount = plan.discount;
     let after_lines = subtotal - line_discount - box_discount;
     if draft.order_discount < 0 {
@@ -172,7 +180,7 @@ pub fn compute(draft: &OrderDraft, ctx: &PricingContext) -> Result<Computed> {
         discount_total: line_discount + box_discount + draft.order_discount,
         total,
         item_qty,
-        packing: draft.packing.clone(),
+        packing,
         boxes: plan.boxes,
         payment,
         payments,
@@ -312,6 +320,29 @@ mod tests {
             counts: vec![crate::model::BoxCount { size: 6, count: 1 }],
         };
         assert!(compute(&d, &box_ctx()).is_err());
+    }
+
+    #[test]
+    fn delivery_platforms_get_no_box_deal() {
+        for channel in ["ubereats", "foodpanda"] {
+            // 12 顆（含三入盒）也一律單點價；指定裝盒不生效
+            let mut three = line(20, 1);
+            three.product_id = 99;
+            let mut d = draft(vec![line(47, 12), three]);
+            d.channel = channel.into();
+            d.packing = Packing {
+                mode: crate::model::PackingMode::Manual,
+                counts: vec![crate::model::BoxCount { size: 6, count: 2 }],
+            };
+            let c = compute(&d, &box_ctx()).unwrap();
+            assert_eq!(c.box_discount, 0, "{channel}");
+            assert!(c.boxes.is_empty());
+            assert_eq!(c.packing, Packing::default());
+            assert_eq!(c.total, 47 * 12 + 20);
+        }
+        // 外帶照常有盒裝優惠
+        let c = compute(&draft(vec![line(47, 12)]), &box_ctx()).unwrap();
+        assert!(c.box_discount > 0);
     }
 
     #[test]

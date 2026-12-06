@@ -428,6 +428,14 @@ pub struct ProductSales {
 /// 付款方式代碼「外送平台」（與 ui/js/config.js 的 PAYMENTS 相同）。
 pub const PLATFORM_PAYMENT: &str = "platform";
 
+/// 不適用盒裝優惠的銷售方式（外送平台）：不論幾顆都以單點價計算。
+pub const NO_BOX_DEAL_CHANNELS: &[&str] = &["ubereats", "foodpanda"];
+
+/// 這個銷售方式是否適用盒裝優惠。
+pub fn box_deal_applies(channel: &str) -> bool {
+    !NO_BOX_DEAL_CHANNELS.contains(&channel.trim())
+}
+
 /// 盒裝銷售統計。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -112,6 +112,9 @@ function checkRange(from, to) {
 }
 const sortByOrder = (a, b) => a.sortOrder - b.sortOrder || a.id - b.id;
 
+/** 不適用盒裝優惠的銷售方式（同 Rust 端 model::NO_BOX_DEAL_CHANNELS） */
+const NO_BOX_DEAL_CHANNELS = ['ubereats', 'foodpanda'];
+
 function compute(d) {
   if (!d.lines?.length) fail('交易內容是空的，請先點選商品');
   if (!d.channel?.trim()) fail('請選擇銷售方式');
@@ -137,13 +140,15 @@ function compute(d) {
     .filter((p) => boxCats.has(p.categoryId) && !p.variants?.length && !p.comboSize)
     .map((p) => [p.id, !!p.isPlain]));
   const units = [];
+  const boxDeal = !NO_BOX_DEAL_CHANNELS.includes(d.channel);
   for (const l of lines) {
+    if (!boxDeal) break; // 外送平台不適用盒裝優惠
     if (!boxable.has(l.productId) || l.isComp || l.discount > 0 || l.comboSize > 0) continue;
     for (let i = 0; i < l.qty; i++) units.push({ productId: l.productId, name: l.name, price: l.unitPrice, plain: boxable.get(l.productId) });
   }
   const threeId = db.boxRules.threeBoxProductId;
-  const threeBoxes = lines.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
-  const packing = d.packing?.mode === 'manual' ? { mode: 'manual', counts: d.packing.counts || [] } : { mode: 'auto', counts: [] };
+  const threeBoxes = !boxDeal ? 0 : lines.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
+  const packing = boxDeal && d.packing?.mode === 'manual' ? { mode: 'manual', counts: d.packing.counts || [] } : { mode: 'auto', counts: [] };
   let p;
   try { p = plan(units, db.boxRules, packing, threeBoxes); } catch (e) { fail(e instanceof BoxError ? e.message : String(e)); }
 

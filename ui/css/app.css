@@ -297,6 +297,7 @@ button:disabled { cursor: not-allowed; }
 .packing-tag { flex-basis: 100%; justify-content: space-between; border: 0; background: none; font: inherit; color: var(--warn); }
 .packing-tag > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
 .packing-tag .link { color: var(--warn); text-decoration-color: currentColor; }
+.packing-tag.note { cursor: default; color: var(--muted, #78716c); }
 
 .num-display { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 22px; padding: 0 4px; margin-bottom: 6px; }
 .num-hint { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

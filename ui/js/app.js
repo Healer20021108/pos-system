@@ -4,7 +4,7 @@ import { h, money, dollars, componentsText, weekday, todayStr, tint } from './ut
 import { api, isDemo } from './api.js';
 import { discountLabel, parseRate } from './calc.js';
 import { boxLabel } from './boxes.js';
-import { CHANNELS, channelOptions, MAX_QTY } from './config.js';
+import { CHANNELS, channelOptions, MAX_QTY, boxDealApplies } from './config.js';
 import { toast, confirmDialog, numberDialog, hasModal, alertDialog, openModal, btn } from './ui.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
@@ -174,10 +174,17 @@ function renderCart() {
   amt.textContent = dollars(c.total);
   amt.classList.toggle('long', amt.textContent.length > 6); // $10,000 以上縮小字體以免超出按鍵
 
-  const manual = state.packing.mode === 'manual';
+  // 外送平台不適用盒裝優惠：指定裝盒不生效，改顯示提示
+  const boxDeal = boxDealApplies(state.channel);
+  const manual = boxDeal && state.packing.mode === 'manual';
   const ptag = $('packing-tag');
-  ptag.hidden = !manual;
-  if (manual) {
+  const platformNote = !boxDeal && pieceCount().total > 0;
+  ptag.hidden = !manual && !platformNote;
+  ptag.classList.toggle('note', platformNote);
+  if (platformNote) {
+    const ch = CHANNELS.find((x) => x.code === state.channel)?.label;
+    ptag.replaceChildren(h('span', {}, icon('box', 16), `${ch} 不適用盒裝優惠，一律以單點價計算`));
+  } else if (manual) {
     const three = threeBoxQty();
     const txt = [...state.packing.counts.map((x) => `${x.size}入×${x.count}`), three ? `三入×${three}` : null]
       .filter(Boolean).join('、') || '全部散裝';
@@ -197,7 +204,8 @@ function renderCart() {
   clear.disabled = empty && !state.editing;
   clear.querySelector('span').textContent = state.editing ? '取消修改' : '清除';
   const box = $('fn-box');
-  box.disabled = !c.units.length && !manual && !threeBoxQty();
+  box.disabled = !boxDeal || (!c.units.length && !manual && !threeBoxQty());
+  box.title = boxDeal ? '裝盒設定（自動計算最優惠／指定盒數）' : '外送平台不適用盒裝優惠';
   box.classList.toggle('on', manual || !!c.boxError);
 
   const co = $('fn-checkout');
@@ -452,6 +460,10 @@ async function onRecall() {
 }
 
 async function onPacking() {
+  if (!boxDealApplies(state.channel)) {
+    toast(`${CHANNELS.find((x) => x.code === state.channel)?.label} 不適用盒裝優惠，一律以單點價計算`, 'warn');
+    return;
+  }
   if (await openPackingDialog()) {
     const p = state.packing;
     toast(p.mode === 'manual' ? '已套用指定的裝盒方式' : '已改回自動計算最優惠盒裝', 'ok');
