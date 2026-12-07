@@ -1,4 +1,4 @@
-// 瀏覽器試用模式的假後端：資料存在 localStorage，規則與 Rust 端相同。
+// 瀏覽器試用模式的假後端：資料存在 localStorage，規則與 Go 端相同。
 // 正式使用請執行桌面程式，資料會存在本機 SQLite 資料庫。
 
 import { todayStr } from './util.js';
@@ -7,7 +7,7 @@ import { plan, BoxError } from './boxes.js';
 const KEY = 'pos-demo-db-v2';
 const MAX_QTY = 999;
 
-/** 門市菜單的預設簡稱（與 Rust 端 seed::SHORT_NAMES 相同） */
+/** 門市菜單的預設簡稱（與 Go 端 core.ShortNames 相同） */
 const SHORT_NAMES = {
   原味糖霜甜甜圈: '原味', 巧克力糖霜甜甜圈: '巧O', 抹茶甜甜圈: '抹O', 草莓糖霜甜甜圈: '草O',
   繽紛巧克力甜甜圈: '繽巧', 繽紛草莓甜甜圈: '繽草', 杏仁白巧克力甜甜圈: '杏仁', 花生糖霜甜甜圈: '花生',
@@ -16,19 +16,19 @@ const SHORT_NAMES = {
   香草糖霜蛋糕: '香草', 醇黑巧克力糖霜蛋糕: '巧蛋', 核桃巧克力蛋糕: '核桃', 靜岡抹茶蛋糕: '抹蛋',
 };
 
-/** 門市原有的甜甜圈（與 Rust 端 seed::DONUTS 相同）：品名固定不能修改；第一項是唯一的原味 */
+/** 門市原有的甜甜圈（與 Go 端 core.Donuts 相同）：品名固定不能修改；第一項是唯一的原味 */
 const DONUTS = [
   ['原味糖霜甜甜圈', 42], ['繽紛巧克力甜甜圈', 47], ['繽紛草莓甜甜圈', 47], ['海鹽焦糖甜甜圈', 47],
   ['杏仁白巧克力甜甜圈', 47], ['花生糖霜甜甜圈', 47], ['抹茶甜甜圈', 47], ['草莓糖霜甜甜圈', 47],
   ['巧克力糖霜甜甜圈', 47], ['肉桂糖甜甜圈', 47], ['可可餅乾甜甜圈', 57], ['榛果脆脆甜甜圈', 57],
 ];
 const PLAIN_DONUT = DONUTS[0][0];
-/** 門市原有的夾心貝、蛋糕（與 Rust 端 seed::SHELLS／CAKES 相同）：品名同樣固定 */
+/** 門市原有的夾心貝、蛋糕（與 Go 端 core.Shells／Cakes 相同）：品名同樣固定 */
 const SHELLS = [['微笑檸檬夾心貝', 57], ['紐約起士夾心貝', 57], ['糖霜草莓夾心貝', 57]];
 const CAKES = [['香草糖霜蛋糕', 47], ['醇黑巧克力糖霜蛋糕', 57], ['核桃巧克力蛋糕', 57], ['靜岡抹茶蛋糕', 57]];
 const isLockedName = (name) => [...DONUTS, ...SHELLS, ...CAKES].some(([n]) => n === name);
 
-/** 與 Rust 端 crates/pos-core/src/seed.rs 相同的門市菜單 */
+/** 與 Go 端 core/seed.go 相同的門市菜單 */
 function seed() {
   const cats = [
     ['甜甜圈', '#c0504d', true], ['夾心貝', '#d17a22', true], ['蛋糕', '#b8860b', true], ['期間限定', '#2e8b57', true],
@@ -82,10 +82,10 @@ function load() {
   let d;
   try { d = JSON.parse(localStorage.getItem(KEY)); } catch { d = null; }
   if (!d) return seed();
-  // 舊版試用資料沒有簡稱：名稱相符的商品補上預設簡稱（與 Rust 端升級相同）
+  // 舊版試用資料沒有簡稱：名稱相符的商品補上預設簡稱（與 Go 端升級相同）
   for (const p of d.products) if (p.shortName == null) p.shortName = SHORT_NAMES[p.name] || '';
   d.settings.shortNames = !!d.settings.shortNames;
-  // 原味由程式固定（與 Rust 端升級相同）：不小心取消過的補回
+  // 原味由程式固定（與 Go 端升級相同）：不小心取消過的補回
   if (!d.products.some((p) => p.isPlain)) for (const p of d.products) if (p.name === PLAIN_DONUT) p.isPlain = true;
   for (const p of d.products) p.nameLocked = isLockedName(p.name);
   return d;
@@ -100,7 +100,7 @@ function nowStr() {
 }
 const fail = (msg) => { throw msg; };
 
-/** 查詢區間檢查（同 Rust 端）：YYYY-MM-DD、開始不晚於結束、最多 366 天 */
+/** 查詢區間檢查（同 Go 端）：YYYY-MM-DD、開始不晚於結束、最多 366 天 */
 const MAX_RANGE_DAYS = 366;
 function checkRange(from, to) {
   const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`));
@@ -131,7 +131,7 @@ function compute(d) {
   const subtotal = lines.reduce((s, l) => s + l.gross, 0);
   const lineDiscount = lines.reduce((s, l) => s + l.discount, 0);
 
-  // 盒裝優惠（與 Rust 端 calc.rs 相同）
+  // 盒裝優惠（與 Go 端 core/calc.go 相同）
   const boxCats = new Set(db.categories.filter((c) => c.boxable).map((c) => c.id));
   const boxable = new Map(db.products
     .filter((p) => boxCats.has(p.categoryId) && !p.variants?.length && !p.comboSize)
@@ -251,7 +251,7 @@ const handlers = {
       .filter((t) => t.businessDate >= from && t.businessDate <= to && (includeVoided || t.status === 'completed'))
       .sort((a, b) => b.businessDate.localeCompare(a.businessDate) || b.seq - a.seq);
   },
-  /** 交易紀錄分頁查詢（與 Rust 端 Store::query_transactions 相同的規則） */
+  /** 交易紀錄分頁查詢（與 Go 端 Store.QueryTransactions 相同的規則） */
   query_transactions: ({ query: q }) => {
     checkRange(q.from, q.to);
     const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);

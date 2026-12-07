@@ -2,11 +2,11 @@
 
 門市用的點單紀錄系統。實際收款由百貨 POS 處理，本系統負責**記錄每筆交易的內容**，供公司與門市統計、對帳使用。
 
-- **底層**：Rust（`crates/pos-core`），負責金額計算與驗證、SQLite 資料庫、交易修改／刪除稽核、報表與 Excel 匯出
-- **桌面程式**：[Tauri 2](https://tauri.app)，可打包成 Windows、macOS、Linux 安裝檔（日後可延伸到 iPad／Android 平板）
+- **底層**：Go（`core/`），負責金額計算與驗證、SQLite 資料庫、交易修改／刪除稽核、報表與 Excel 匯出
+- **桌面程式**：[Wails 2](https://wails.io)，可打包成 Windows、macOS、Linux 程式；日後多門市連線、總部管理也以 Go 撰寫，可與核心共用程式碼
 - **畫面**：HTML／CSS／JavaScript，針對觸控螢幕設計，不需要另外安裝執行環境
 
-> 目前為 **v0.2**：已建立門市菜單（甜甜圈、夾心貝、蛋糕、期間限定、飲品、包材、物販品、贈品），並自動計算盒裝優惠。招待規則待活動確定後再加入。
+> 目前為 **v0.3**（由 Rust／Tauri 改寫為 Go／Wails，畫面與資料庫格式不變）：已建立門市菜單（甜甜圈、夾心貝、蛋糕、期間限定、飲品、包材、物販品、贈品），並自動計算盒裝優惠。招待規則待活動確定後再加入。
 
 ---
 
@@ -40,7 +40,7 @@
 | 修改交易 | 載入原交易到點單畫面修改，儲存時須選擇原因；保留修改前內容 |
 | 刪除交易 | 須選擇原因；刪除後不計入日報表但保留紀錄，可還原 |
 | 報表 | 單日或任一日期區間的筆數、件數、折扣、銷售額；依銷售方式／付款方式統計；商品銷售排行；**盒裝使用**（各盒型盒數與優惠金額）；查詢多天時另列**依日期**的筆數與金額 |
-| 匯出 Excel | 在報表按「匯出 Excel」，選擇存檔位置（預設為「下載」資料夾）後產生 .xlsx 檔，內容為目前選擇的日期區間，詳見下方說明。產生檔案時顯示「匯出中」與經過秒數（一整年約需 10 秒） |
+| 匯出 Excel | 在報表按「匯出 Excel」，選擇存檔位置（預設為「下載」資料夾）後產生 .xlsx 檔，內容為目前選擇的日期區間，詳見下方說明。產生檔案時顯示「匯出中」與經過秒數（一整年約 15 萬筆交易需 9 秒左右） |
 | 商品／系統設定 | 分類（顏色、排序、停用、是否可裝盒）；商品（價格、**簡稱**、顏色、小標題、飲品規格；門市原有的甜甜圈、夾心貝、蛋糕**品名固定不能修改**）；盒裝價格；門市名稱、機號、收銀員；**商品按鍵以簡稱顯示**（見下方） |
 
 ### 匯出 Excel 的內容
@@ -98,7 +98,7 @@
 - 數量限制 1～999，折扣不可超過金額；折數輸入不合理（例如 100）不會套用
 - 指定的盒數超過現有顆數時，購物車會顯示紅色提示，無法結帳，並直接開啟裝盒設定
 - **程式意外關閉後重新開啟，未結帳的內容會自動恢復**
-- 金額在畫面與 Rust 端各算一次，入帳以 Rust 端驗證結果為準；金額一律用整數（元），沒有小數誤差
+- 金額在畫面與 Go 端各算一次，入帳以 Go 端驗證結果為準；金額一律用整數（元），沒有小數誤差
 - 商品與分類不能刪除（避免影響歷史交易），只能停用
 - 每天第一次開啟時自動備份資料庫，保留最近 30 天
 - 設定畫面有未儲存的修改時，關閉前會提醒
@@ -124,13 +124,15 @@
 ### 下載安裝檔（不需要寫程式）
 
 1. 到 GitHub 專案頁面的 **Actions** → **建置安裝檔** → **Run workflow**
-2. 約 10～20 分鐘後，在該次執行頁面下方的 **Artifacts** 下載：
-   - `pos-system-windows`：`.msi` 或 `-setup.exe`（建議收銀電腦使用）
+2. 約 10 分鐘後，在該次執行頁面下方的 **Artifacts** 下載：
+   - `pos-system-windows`：`-installer.exe` 安裝檔（建議收銀電腦使用；需要 WebView2，Windows 10／11 已內建）
    - `pos-system-macos`：`.dmg`
-   - `pos-system-linux`：`.deb`、`.AppImage`
+   - `pos-system-linux`：`.tar.gz`（解壓縮即可執行，需要系統已安裝 `libwebkit2gtk-4.1`）
 3. 安裝後開啟「POS System」即可使用
 
-> 推送 `v` 開頭的標籤（例如 `v0.2.0`）也會自動建置。
+> 推送 `v` 開頭的標籤（例如 `v0.3.0`）也會自動建置。
+>
+> 從 v0.2（Rust 版）升級：資料庫位置與格式完全相同，安裝新版後直接沿用原本的交易紀錄與設定。
 >
 > 從 v0.1 升級：若商品仍是 v0.1 的範例資料，第一次開啟時會自動換成門市菜單（已有交易紀錄時，舊範例商品改為停用，歷史交易不受影響）。若已自行修改過商品，則保留原本的設定。
 
@@ -150,39 +152,37 @@
 
 ### 需要的工具
 
-- [Rust](https://rustup.rs)（stable）
-- [Node.js](https://nodejs.org) 20 以上（只用來執行 Tauri 的命令列工具）
-- 各平台的 Tauri 系統需求：<https://tauri.app/start/prerequisites/>
-  - Windows：Microsoft C++ Build Tools；WebView2（Windows 10／11 已內建）
-  - Linux：`libwebkit2gtk-4.1-dev` 等套件
+- [Go](https://go.dev/dl/) 1.26 以上
+- [Wails](https://wails.io/docs/gettingstarted/installation) 命令列工具：`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1`
+- 各平台的 Wails 系統需求（可執行 `wails doctor` 檢查）：
+  - Windows：WebView2（Windows 10／11 已內建）；要產生安裝檔需另裝 [NSIS](https://nsis.sourceforge.io)
+  - macOS：Xcode 命令列工具
+  - Linux：`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`
+- [Node.js](https://nodejs.org) 20 以上（只用來執行畫面端測試，可不裝）
 
 ### 常用指令
-
-安裝 Tauri 命令列工具：
-
-```bash
-npm install
-```
 
 開發模式（修改畫面會自動重新整理）：
 
 ```bash
-npm run dev
+wails dev
 ```
 
-建置安裝檔（輸出在 `target/release/bundle/`）：
+Linux 需加上 `-tags webkit2_41`（`wails dev -tags webkit2_41`、`wails build -tags webkit2_41`）。
+
+建置桌面程式（輸出在 `build/bin/`；Windows 加 `-nsis` 產生安裝檔）：
 
 ```bash
-npm run build
+wails build
 ```
 
-執行 Rust 核心測試：
+執行 Go 核心與桌面服務測試（不需要安裝 Wails 或圖形介面套件）：
 
 ```bash
-cargo test -p pos-core
+go test ./...
 ```
 
-執行畫面端測試（盒裝計價與 Rust 端共用 `crates/pos-core/tests/box_cases.json` 測試案例；另含查詢日期區間）：
+執行畫面端測試（盒裝計價與 Go 端共用 `core/testdata/box_cases.json` 測試案例；另含查詢日期區間）：
 
 ```bash
 npm test
@@ -196,23 +196,26 @@ npm test
 python3 -m http.server 8000 -d ui
 ```
 
-然後開啟 <http://localhost:8000>。沒有 Rust 後端時會自動切換成試用模式（畫面上方顯示「瀏覽器試用模式」標籤），資料只存在該瀏覽器，適合展示與討論畫面。
+然後開啟 <http://localhost:8000>。沒有 Go 後端時會自動切換成試用模式（畫面上方顯示「瀏覽器試用模式」標籤），資料只存在該瀏覽器，適合展示與討論畫面。
 
 ### 專案結構
 
 ```
 pos-system/
-├── crates/pos-core/       Rust 核心（與畫面無關，可共用）
-│   └── src/
-│       ├── model.rs       資料模型
-│       ├── calc.rs        金額計算與驗證
-│       ├── boxes.rs       盒裝計價（自動最優惠／指定盒數）
-│       ├── store.rs       SQLite 資料庫、交易、異動紀錄、日報表、備份
-│       ├── export.rs      報表匯出成 Excel
-│       └── seed.rs        第一次啟動建立的門市菜單
-├── src-tauri/             桌面程式（把核心功能提供給畫面呼叫）
-│   ├── src/lib.rs         指令列表、資料庫位置、每日備份、匯出存檔視窗
-│   └── tauri.conf.json    視窗與打包設定
+├── core/                  Go 核心（與畫面無關，日後連線、總部管理可共用）
+│   ├── model.go           資料模型
+│   ├── calc.go            金額計算與驗證
+│   ├── boxes.go           盒裝計價（自動最優惠／指定盒數）
+│   ├── store.go           SQLite 資料庫、交易、異動紀錄、日報表、備份
+│   ├── export.go          報表匯出成 Excel
+│   ├── seed.go            第一次啟動建立的門市菜單
+│   └── testdata/          與畫面端共用的盒裝計價測試案例
+├── desktop/               桌面服務（把核心功能提供給畫面呼叫）
+│   ├── service.go         指令列表、匯出存檔
+│   └── paths.go           資料庫位置、每日備份
+├── main.go                Wails 視窗設定、存檔對話框
+├── wails.json             打包設定
+├── build/                 程式圖示
 ├── ui/                    畫面
 │   ├── index.html
 │   ├── css/app.css
@@ -220,8 +223,8 @@ pos-system/
 │       ├── app.js         主畫面
 │       ├── icons.js       線條圖示
 │       ├── store.js       購物車狀態（含當機恢復）
-│       ├── calc.js        畫面即時計算（規則同 Rust 端）
-│       ├── boxes.js       盒裝計價（與 Rust 端相同演算法）
+│       ├── calc.js        畫面即時計算（規則同 Go 端）
+│       ├── boxes.js       盒裝計價（與 Go 端相同演算法）
 │       ├── packing.js     裝盒設定
 │       ├── variant.js     飲品規格選擇
 │       ├── checkout.js    結帳／儲存修改
@@ -230,7 +233,7 @@ pos-system/
 │       ├── range.js       查詢日期區間（常用區間、前後移動）
 │       ├── settings.js    商品／分類／系統設定
 │       ├── config.js      銷售方式、付款方式、原因選項（可依需求調整）
-│       ├── api.js         呼叫 Rust 的介面
+│       ├── api.js         呼叫 Go 的介面
 │       └── mock.js        瀏覽器試用模式的假後端
 ├── ui/tests/              畫面端測試
 └── .github/workflows/     自動測試與建置安裝檔

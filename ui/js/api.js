@@ -1,14 +1,14 @@
-// 前端與 Rust 後端的介面。
-// 在桌面程式（Tauri）中呼叫 Rust；直接用瀏覽器開啟時改用 mock.js 的試用資料。
+// 前端與 Go 後端的介面。
+// 在桌面程式（Wails）中呼叫 Go；直接用瀏覽器開啟時改用 mock.js 的試用資料。
 
 import * as mock from './mock.js';
 
-const tauri = window.__TAURI__?.core;
-export const isDemo = !tauri;
+const backend = window.go?.main?.App;
+export const isDemo = !backend;
 
 async function call(cmd, args = {}) {
   try {
-    return tauri ? await tauri.invoke(cmd, args) : await mock.invoke(cmd, args);
+    return backend ? await backend.Invoke(cmd, args) : await mock.invoke(cmd, args);
   } catch (e) {
     throw new Error(typeof e === 'string' ? e : e?.message || String(e));
   }

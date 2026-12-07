@@ -2,7 +2,7 @@
 
 import { todayStr, shiftDate, weekday } from './util.js';
 
-/** 查詢區間最多幾天（同 Rust 端 MAX_RANGE_DAYS） */
+/** 查詢區間最多幾天（同 Go 端 core.MaxRangeDays） */
 export const MAX_RANGE_DAYS = 366;
 
 const utc = (d) => { const [y, m, day] = d.split('-').map(Number); return Date.UTC(y, m - 1, day); };

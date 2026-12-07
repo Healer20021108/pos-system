@@ -32,7 +32,7 @@ export const COLORS = [
   '#2a9d8f', '#4f81bd', '#3a5ba0', '#8064a2', '#b0507f', '#6b7280',
 ];
 
-/** 數量上限，與 Rust 端 calc::MAX_QTY 一致 */
+/** 數量上限，與 Go 端 core.MaxQty 一致 */
 export const MAX_QTY = 999;
 
 export const label = (list, code) => list.find((x) => x.code === code)?.label ?? code;

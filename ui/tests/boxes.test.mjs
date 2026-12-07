@@ -1,10 +1,10 @@
-// 前端盒裝計價與 Rust 端使用同一份測試案例：node --test ui/tests
+// 前端盒裝計價與 Go 端使用同一份測試案例：node --test ui/tests
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { plan } from '../js/boxes.js';
 
-const cases = JSON.parse(readFileSync(new URL('../../crates/pos-core/tests/box_cases.json', import.meta.url), 'utf8'));
+const cases = JSON.parse(readFileSync(new URL('../../core/testdata/box_cases.json', import.meta.url), 'utf8'));
 const rules = {
   tierPrice: 47,
   boxes: [{ size: 12, price: 460, plainPrice: 400 }, { size: 6, price: 260, plainPrice: 220 }],

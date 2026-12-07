@@ -1,4 +1,4 @@
-// 前端即時計算金額（與 Rust 端 pos-core/src/calc.rs 規則一致；入帳時以 Rust 端為準）。
+// 前端即時計算金額（與 Go 端 core/calc.go 規則一致；入帳時以 Go 端為準）。
 //
 // 折扣以「規則」保存：{ kind: 'amount', value: 元 } 或 { kind: 'rate', value: 90 }（= 9 折）。
 // 這樣數量改變時，打折金額會跟著重算。
@@ -98,7 +98,7 @@ export function computeCart(lines, orderDiscountSpec, { packing = AUTO_PACKING, 
   };
 }
 
-/** 轉成送往 Rust 的 OrderDraft（c 為 computeCart 的結果） */
+/** 轉成送往 Go 端的 OrderDraft（c 為 computeCart 的結果） */
 export function toDraft(c, packing, meta) {
   return {
     lines: c.lines.map((l) => ({

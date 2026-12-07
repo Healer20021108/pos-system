@@ -71,7 +71,7 @@ export const productsOf = (catId) =>
   state.catalog.products.filter((p) => p.active && p.categoryId === catId);
 export const productColor = (p) => p.color || categoryById(p.categoryId)?.color || '#6b7280';
 
-/** 盒裝計價需要的商品資訊（與 Rust 端 Store::pricing_context 相同） */
+/** 盒裝計價需要的商品資訊（與 Go 端 Store.PricingContext 相同） */
 export function pricingContext() {
   const cats = new Set(state.catalog.categories.filter((c) => c.boxable).map((c) => c.id));
   const boxable = new Map();
