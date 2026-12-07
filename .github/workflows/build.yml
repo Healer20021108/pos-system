@@ -40,11 +40,19 @@ jobs:
 
       - run: go test ./...
 
-      - name: 建置（Windows 安裝檔）
+      # 新安裝的 NSIS 要到下一個步驟才會在 PATH 中，因此分成兩步。
+      - name: 安裝 NSIS（Windows）
         if: matrix.name == 'windows'
         run: |
           choco install nsis -y
+          Add-Content -Path $env:GITHUB_PATH -Value "${env:ProgramFiles(x86)}\NSIS"
+
+      - name: 建置（Windows 安裝檔）
+        if: matrix.name == 'windows'
+        run: |
+          makensis /VERSION
           wails build -clean -nsis
+          if (-not (Test-Path build/bin/*-installer.exe)) { throw "沒有產生安裝檔" }
 
       - name: 建置（macOS）
         if: matrix.name == 'macos'
