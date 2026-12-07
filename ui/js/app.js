@@ -3,14 +3,14 @@
 import { h, money, dollars, componentsText, weekday, todayStr, tint } from './util.js';
 import { api, isDemo } from './api.js';
 import { discountLabel, parseRate } from './calc.js';
-import { boxLabel } from './boxes.js';
-import { CHANNELS, channelOptions, MAX_QTY } from './config.js';
+import { boxLabel, boxCounts } from './boxes.js';
+import { CHANNELS, channelOptions, MAX_QTY, boxDealApplies } from './config.js';
 import { toast, confirmDialog, numberDialog, hasModal, alertDialog, openModal, btn } from './ui.js';
 import { icon, hydrateIcons } from './icons.js';
 import {
   state, subscribe, emit, restoreCart, selectedLine, activeCategories, productsOf, productColor,
   addProduct, select, moveSelection, setQty, changeQty, removeSelected, undoRemove, toggleComp, setChannel,
-  resetCart, loadForEdit, currentCart, threeBoxQty, heldOrders, holdCart, holdError, takeHeld, loadHeld, setLineDiscount, splitSelected,
+  resetCart, loadForEdit, currentCart, threeBoxQty, pieceCount, heldOrders, holdCart, holdError, takeHeld, loadHeld, setLineDiscount, splitSelected,
 } from './store.js';
 import { openDiscountDialog } from './discount.js';
 import { openPackingDialog } from './packing.js';
@@ -65,7 +65,26 @@ function boxPriceText(b) {
   return `${dollars(b.price - extra)}${extra > 0 ? ` ＋差價 ${dollars(extra)}` : ''}`;
 }
 
-/** 訂單明細一列：品名（標籤）｜數量｜單價｜金額 */
+/** 數量欄的－／＋：直接調整該品項數量（數量 1 時－停用，要刪除請按「移除」） */
+function qtyBtn(l, delta, disabled) {
+  return h('button', {
+    class: 'qty-btn', type: 'button', disabled,
+    'aria-label': `${l.name} 數量${delta > 0 ? '加' : '減'} 1`,
+    title: delta > 0 ? '數量＋1' : '數量－1（數量為 1 時請按「移除」）',
+    onclick: (e) => {
+      e.stopPropagation();
+      select(l.uid);
+      const er = changeQty(delta);
+      if (er) toast(er, 'warn');
+    },
+  }, delta > 0 ? '+' : '−');
+}
+
+/**
+ * 訂單明細一列：品名（標籤）｜數量｜單價｜金額。
+ * 每個品項固定一列、依點單順序排列；盒裝不放在表格裡（改在小計下方的「盒裝」列），
+ * 所以按－／＋時即使盒裝方式改變，品項的位置也不會跳動。
+ */
 function lineEl(l, i) {
   const selected = l.uid === state.selected;
   const tags = [];
@@ -74,54 +93,68 @@ function lineEl(l, i) {
   if (l.comboSize) tags.push(h('span', { class: 'tag' }, `${l.comboSize} 件組合`));
   return h('tr', {
     class: ['line', selected ? 'selected' : '', l.uid === state.flash ? 'flash' : ''].join(' '),
+    'data-uid': l.uid,
     title: l.comboSize ? `${l.name}：${componentsText(l.components)}` : l.name,
     onclick: () => { if (!selected) { select(l.uid); emit(); } },
   },
     h('td', {}, h('div', { class: 'cell-name' }, h('span', { class: 'line-name' }, l.name), tags)),
-    h('td', { class: 'num' }, money(l.qty)),
+    h('td', { class: 'qty' },
+      h('div', { class: 'qty-cell' },
+        qtyBtn(l, -1, l.qty <= 1),
+        h('span', { class: 'qty-num' }, money(l.qty)),
+        qtyBtn(l, 1, l.qty >= MAX_QTY))),
     h('td', { class: 'num' }, dollars(l.unitPrice)),
     h('td', { class: 'num line-amt' }, dollars(l.lineTotal)),
   );
 }
 
-/** 盒裝優惠：接在品項下方，相同盒型合併成一列（點一下開啟裝盒設定；內容放在滑鼠提示） */
-function boxRows(c) {
-  const rows = [];
-  const row = (attrs, iconName, name, qty = '', amt = '', amtClass = '') => h('tr', { class: 'box-line', onclick: onPacking, ...attrs },
-    h('td', {}, h('div', { class: 'cell-name' }, icon(iconName, 16), h('span', { class: 'line-name' }, name))),
-    h('td', { class: 'num' }, qty),
-    h('td', { class: 'num' }),
-    h('td', { class: `num line-amt ${amtClass}` }, amt));
+/**
+ * 小計下方的「盒裝」列：目前的盒型與盒數（例如「12入綜合×1、6入全原味×1」）與盒裝優惠，
+ * 點一下開啟裝盒設定（設定視窗會列出每一盒裝了哪些品項）。
+ * 有可裝盒的品項時一直顯示（還沒成盒時寫「散裝」），盒子成形或拆開時表格高度不會忽高忽低。
+ */
+function renderBoxBar(c) {
+  const bar = $('box-bar');
+  const boxDeal = boxDealApplies(state.channel);
+  const manual = boxDeal && state.packing.mode === 'manual';
+  // 外送平台不適用盒裝優惠：指定裝盒不生效，改顯示提示
+  const platformNote = !boxDeal && pieceCount().total > 0;
+  bar.hidden = !platformNote && !(boxDeal && (c.units.length || manual || c.boxError));
+  bar.className = ['sum-row', 'box-bar', platformNote ? 'note' : '', c.boxError ? 'error' : '', manual ? 'manual' : '',
+    c.boxDiscount ? 'save' : ''].join(' ');
+  if (bar.hidden) return;
+
+  const main = (iconName, label, text) => h('span', { class: 'box-bar-main' },
+    icon(iconName, 16), label ? h('span', { class: 'box-bar-label' }, label) : null, h('span', { class: 'box-bar-text' }, text));
+  if (platformNote) {
+    const ch = CHANNELS.find((x) => x.code === state.channel)?.label;
+    bar.title = '';
+    bar.replaceChildren(main('box', '', `${ch} 不適用盒裝優惠，一律以單點價計算`), h('span'));
+    return;
+  }
   if (c.boxError) {
-    rows.push(h('tr', { class: 'box-line box-error', onclick: onPacking, title: c.boxError },
-      h('td', { colspan: '4' }, h('div', { class: 'cell-name' }, icon('alert', 16),
-        h('span', { class: 'line-name' }, `裝盒設定需要調整：${c.boxError}`)))));
+    bar.title = c.boxError;
+    bar.replaceChildren(main('alert', '', `裝盒設定需要調整：${c.boxError}`), h('span', { class: 'link' }, '調整'));
+    return;
   }
-  const groups = new Map();
-  for (const b of c.boxes.filter((x) => x.kind !== 'three')) {
-    const key = `${b.size}-${b.kind}`;
-    const g = groups.get(key) || { box: b, count: 0, discount: 0, tips: [] };
-    g.count += 1;
-    g.discount += b.discount;
-    g.tips.push(`${boxPriceText(b)}：${componentsText(b.items)}`);
-    groups.set(key, g);
-  }
-  for (const g of groups.values()) {
-    rows.push(row({ title: `${g.tips.join('\n')}\n（點一下調整裝盒方式）` }, 'box', boxLabel(g.box),
-      String(g.count), g.discount ? `−${dollars(g.discount)}` : '', 'save'));
-  }
-  const three = c.boxes.filter((x) => x.kind === 'three');
-  if (three.length) {
-    rows.push(row({ title: '三入盒的甜甜圈以原價計，盒費見「三入盒」品項（點一下調整裝盒方式）' }, 'box', '三入盒（原價）',
-      String(three.length)));
-  }
-  return rows;
+  // 滑鼠提示：每一盒的價格與內容
+  const tips = c.boxes.map((b) => (b.kind === 'three'
+    ? `三入盒（原價）：${componentsText(b.items)}`
+    : `${boxLabel(b)} ${boxPriceText(b)}：${componentsText(b.items)}`));
+  bar.title = [...tips, '（點一下調整裝盒方式）'].join('\n');
+  // 每種盒型不拆行，放不下時只在「、」後換行
+  const counts = boxCounts(c.boxes);
+  const text = counts.length
+    ? counts.map((t, i) => h('span', { class: 'box-bar-item' }, i < counts.length - 1 ? `${t}、` : t))
+    : manual ? '全部散裝' : '散裝（尚未成盒）';
+  bar.replaceChildren(main('box', manual ? '指定裝盒' : '盒裝', text),
+    h('span', { class: 'box-bar-amt' }, c.boxDiscount ? `−${dollars(c.boxDiscount)}` : ''));
 }
 
 function renderCart() {
   const c = currentCart();
   const body = $('cart-body');
-  body.replaceChildren(...c.lines.map(lineEl), ...boxRows(c));
+  body.replaceChildren(...c.lines.map(lineEl));
   $('cart-table').hidden = !body.childElementCount;
   const flashed = state.flash;
   state.flash = null;
@@ -130,10 +163,10 @@ function renderCart() {
   // 金額
   $('t-sub').textContent = dollars(c.subtotal);
   // 沒有任何優惠時小計＝應收，不重複顯示
-  $('sum-sub').hidden = !(c.boxDiscount || c.lineDiscount || c.orderDiscount);
+  $('sum-sub').hidden = !(c.boxDiscount || c.pairDiscount || c.lineDiscount || c.orderDiscount);
   const discRow = (label, amount, cls = '') => h('div', { class: `sum-row ${cls}` }, h('span', {}, label), h('span', {}, `−${dollars(amount)}`));
   $('sum-discounts').replaceChildren(...[
-    c.boxDiscount ? discRow('盒裝優惠', c.boxDiscount, 'save') : null,
+    c.pairDiscount ? discRow(`期間限定＋大杯飲品 ×${c.pairCount}`, c.pairDiscount, 'save') : null,
     c.lineDiscount ? discRow('折扣／招待', c.lineDiscount) : null,
     c.orderDiscount ? discRow(`整筆 ${discountLabel(state.orderDiscount)}`, c.orderDiscount) : null,
   ].filter(Boolean));
@@ -141,24 +174,26 @@ function renderCart() {
   amt.textContent = dollars(c.total);
   amt.classList.toggle('long', amt.textContent.length > 6); // $10,000 以上縮小字體以免超出按鍵
 
-  const manual = state.packing.mode === 'manual';
-  const ptag = $('packing-tag');
-  ptag.hidden = !manual;
-  if (manual) {
-    const three = threeBoxQty();
-    const txt = [...state.packing.counts.map((x) => `${x.size}入×${x.count}`), three ? `三入×${three}` : null]
-      .filter(Boolean).join('、') || '全部散裝';
-    ptag.replaceChildren(h('span', {}, icon('box', 16), `指定裝盒：${txt}`), h('span', { class: 'link' }, '調整'));
-  }
-  // 沒有優惠也沒有指定裝盒時不顯示小計區
-  $('summary').hidden = $('sum-sub').hidden && ptag.hidden;
+  // 盒裝優惠的金額顯示在「盒裝」列，不在上面重複
+  renderBoxBar(c);
+  const boxDeal = boxDealApplies(state.channel);
+  const manual = boxDeal && state.packing.mode === 'manual';
+  // 總顆數（甜甜圈、夾心貝、蛋糕、期間限定），滑鼠提示列出各分類
+  const pieces = pieceCount();
+  const pr = $('sum-pieces');
+  pr.hidden = !pieces.total;
+  $('t-pieces').textContent = `${money(pieces.total)} 顆`;
+  pr.title = pieces.byCat.map(([n, q]) => `${n} ${q} 顆`).join('、');
+  // 沒有顆數、優惠也沒有盒裝列時不顯示小計區
+  $('summary').hidden = pr.hidden && $('sum-sub').hidden && $('box-bar').hidden;
 
   const empty = !state.lines.length;
   const clear = $('fn-clear');
   clear.disabled = empty && !state.editing;
   clear.querySelector('span').textContent = state.editing ? '取消修改' : '清除';
   const box = $('fn-box');
-  box.disabled = !c.units.length && !manual && !threeBoxQty();
+  box.disabled = !boxDeal || (!c.units.length && !manual && !threeBoxQty());
+  box.title = boxDeal ? '裝盒設定（自動計算最優惠／指定盒數）' : '外送平台不適用盒裝優惠';
   box.classList.toggle('on', manual || !!c.boxError);
 
   const co = $('fn-checkout');
@@ -180,10 +215,9 @@ function renderCart() {
   $('recall-hint').textContent = held ? `取回掛著的交易（${held} 張）` : '目前沒有掛單';
   renderReminders();
 
-  // 版面（小計列）都更新完才捲動，否則清單高度還會再變
-  // 剛加入的品項在最後一列時捲到底，讓下方的盒裝優惠也看得到
-  if (flashed && flashed === state.lines.at(-1)?.uid) $('cart-wrap').scrollTop = $('cart-wrap').scrollHeight;
-  else body.querySelector('.line.selected')?.scrollIntoView({ block: 'nearest' });
+  // 版面（小計列）都更新完才捲動，否則清單高度還會再變；只在選取列不在畫面內時才捲動
+  const target = (flashed && body.querySelector(`.line[data-uid="${flashed}"]`)) || body.querySelector('.line.selected');
+  target?.scrollIntoView({ block: 'nearest' });
 }
 
 function renderCatalog() {
@@ -408,6 +442,10 @@ async function onRecall() {
 }
 
 async function onPacking() {
+  if (!boxDealApplies(state.channel)) {
+    toast(`${CHANNELS.find((x) => x.code === state.channel)?.label} 不適用盒裝優惠，一律以單點價計算`, 'warn');
+    return;
+  }
   if (await openPackingDialog()) {
     const p = state.packing;
     toast(p.mode === 'manual' ? '已套用指定的裝盒方式' : '已改回自動計算最優惠盒裝', 'ok');
@@ -554,7 +592,7 @@ function wire() {
     e.preventDefault();
     e.stopPropagation();
   }, true);
-  $('packing-tag').onclick = onPacking;
+  $('box-bar').onclick = onPacking;
   $('fn-checkout').onclick = onCheckout;
   $('btn-cancel-edit').onclick = onClear;
   $('btn-settings').onclick = () => openSettings({ reload });

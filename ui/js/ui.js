@@ -165,14 +165,14 @@ export function numberDialog({ title, hint = '', initial = '', min = 0, max = 99
   return m.promise.then((r) => (r == null ? null : r));
 }
 
-/** 底部提示訊息。type: 'ok' | 'error' | 'warn' | ''；可附一個動作按鈕（例如「復原」）。 */
+/** 提示訊息（顯示在頂端列，只保留最新一則）。type: 'ok' | 'error' | 'warn' | ''；可附一個動作按鈕（例如「復原」）。 */
 export function toast(message, type = '', { action, onAction, ms } = {}) {
   const root = document.getElementById('toast-root');
-  const el = h('div', { class: `toast ${type}` }, h('span', {}, message));
+  const el = h('div', { class: `toast ${type}`, role: type === 'error' ? 'alert' : 'status', title: message }, h('span', {}, message));
   if (action) {
     el.append(h('button', { onclick: () => { onAction?.(); el.remove(); } }, action));
   }
-  root.append(el);
-  while (root.children.length > 3) root.firstChild.remove();
+  // 頂端列只顯示最新的一則
+  root.replaceChildren(el);
   setTimeout(() => el.remove(), ms ?? (type === 'error' ? 4500 : action ? 5000 : 2200));
 }

@@ -37,8 +37,12 @@ func toJSON(v any) (string, error) {
 func fillNilSlices(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Pointer:
-		if !v.IsNil() {
-			fillNilSlices(v.Elem())
+		// 同樣複製一份，不改動呼叫端指向的資料
+		if !v.IsNil() && v.CanSet() {
+			p := reflect.New(v.Elem().Type())
+			p.Elem().Set(v.Elem())
+			fillNilSlices(p.Elem())
+			v.Set(p)
 		}
 	case reflect.Interface:
 		if !v.IsNil() {
@@ -52,6 +56,19 @@ func fillNilSlices(v reflect.Value) {
 			if f := v.Field(i); f.CanSet() {
 				fillNilSlices(f)
 			}
+		}
+	case reflect.Map:
+		// 不改動呼叫端的 map：複製一份再處理每個值
+		if !v.IsNil() && v.CanSet() {
+			m := reflect.MakeMapWithSize(v.Type(), v.Len())
+			iter := v.MapRange()
+			for iter.Next() {
+				val := reflect.New(iter.Value().Type()).Elem()
+				val.Set(iter.Value())
+				fillNilSlices(val)
+				m.SetMapIndex(iter.Key(), val)
+			}
+			v.Set(m)
 		}
 	case reflect.Slice:
 		if v.IsNil() {

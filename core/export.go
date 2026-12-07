@@ -7,7 +7,6 @@ package core
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -33,6 +32,19 @@ func (l ExportLabels) payment(code string) string {
 		return v
 	}
 	return code
+}
+
+// paymentsText 付款方式文字：單一種只寫名稱，多種時寫出各自金額，例如「百貨禮券／點數 $20、現金 $80」。
+func (l ExportLabels) paymentsText(t *Transaction) string {
+	parts := t.PaymentParts()
+	if len(parts) == 1 {
+		return l.payment(parts[0].Method)
+	}
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		out[i] = fmt.Sprintf("%s $%d", l.payment(p.Method), p.Amount)
+	}
+	return strings.Join(out, "、")
 }
 
 type CellKind uint8
@@ -90,14 +102,16 @@ type Report struct {
 	// 門市、機號、期間、匯出時間。
 	Info []LabeledText
 	// 總覽：項目與數值。
-	Overview  []LabeledCell
-	ByChannel Table
-	ByPayment Table
-	BoxUsage  Table
-	ByDate    Table
-	Products  Table
-	Txns      Table
-	Lines     Table
+	Overview   []LabeledCell
+	ByCheckout Table
+	ByHour     Table
+	ByChannel  Table
+	ByPayment  Table
+	BoxUsage   Table
+	ByDate     Table
+	Products   Table
+	Txns       Table
+	Lines      Table
 }
 
 var week = [7]string{"日", "一", "二", "三", "四", "五", "六"}
@@ -160,7 +174,11 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 	if err != nil {
 		return Report{}, err
 	}
-	summary := summarize(from, to, txns)
+	rules, err := s.BoxRules()
+	if err != nil {
+		return Report{}, err
+	}
+	summary := summarize(from, to, txns, rules)
 	// 由舊到新
 	for i, j := 0, len(txns)-1; i < j; i, j = i+1, j-1 {
 		txns[i], txns[j] = txns[j], txns[i]
@@ -219,6 +237,7 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 		{"原價合計", money(summary.Subtotal)},
 		{"品項折扣／招待", money(-lineDiscount)},
 		{"盒裝優惠", money(-summary.BoxDiscount)},
+		{"搭配優惠（期間限定＋大杯飲品）", money(-summary.PairDiscount)},
 		{"整筆折扣", money(-orderDiscount)},
 		{"銷售金額", money(summary.Total)},
 		{"招待件數", num(summary.CompQty)},
@@ -230,11 +249,7 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 		}
 		return Cell{}
 	}
-	bucketTable := func(first string, buckets []SummaryBucket, label func(string) string) Table {
-		rows := make([][]Cell, 0, len(buckets))
-		for _, b := range buckets {
-			rows = append(rows, []Cell{text(label(b.Key)), num(b.Count), money(b.Amount), share(b.Amount)})
-		}
+	bucketTable := func(first string, rows [][]Cell) Table {
 		totalShare := Cell{}
 		if summary.Total > 0 {
 			totalShare = pct(1)
@@ -245,21 +260,49 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 			Total:   []Cell{text("合計"), num(summary.TxnCount), money(summary.Total), totalShare},
 		}
 	}
-	byChannel := bucketTable("銷售方式", summary.ByChannel, labels.channel)
-	byPayment := bucketTable("付款方式", summary.ByPayment, labels.payment)
+	bucketRows := func(buckets []SummaryBucket, label func(string) string) [][]Cell {
+		rows := make([][]Cell, 0, len(buckets))
+		for _, b := range buckets {
+			rows = append(rows, []Cell{text(label(b.Key)), num(b.Count), money(b.Amount), share(b.Amount)})
+		}
+		return rows
+	}
+	byChannel := bucketTable("銷售方式", bucketRows(summary.ByChannel, labels.channel))
+	byPayment := bucketTable("付款方式", bucketRows(summary.ByPayment, labels.payment))
 
-	var boxCount int64
+	// 結帳方式：外送平台依平台分開（例如 Uber Eats、foodpanda）
+	checkoutRows := make([][]Cell, 0, len(summary.ByCheckout))
+	for _, b := range summary.ByCheckout {
+		name := labels.channel(b.Channel)
+		if b.Channel == "" {
+			name = labels.payment(b.Payment)
+		}
+		checkoutRows = append(checkoutRows, []Cell{text(name), num(b.Count), money(b.Amount), share(b.Amount)})
+	}
+	byCheckout := bucketTable("結帳方式", checkoutRows)
+
+	// 時段帳：每小時的結帳筆數、件數與金額
+	hourRows := make([][]Cell, 0, len(summary.ByHour))
+	for _, b := range summary.ByHour {
+		hourRows = append(hourRows, []Cell{text(fmt.Sprintf("%02d:00–%02d:59", b.Hour, b.Hour)), num(b.Count), num(b.ItemQty), money(b.Amount)})
+	}
+	byHour := Table{
+		Columns: cols("時段", 22.0, "筆數", 10.0, "件數", 14.0, "金額", 10.0),
+		Rows:    hourRows,
+		Total:   []Cell{text("合計"), num(summary.TxnCount), num(summary.ItemQty), money(summary.Total)},
+	}
+
+	var boxCount, boxAmount int64
 	boxRows := make([][]Cell, 0, len(summary.BoxUsage))
 	for _, b := range summary.BoxUsage {
-		size, kind, _ := strings.Cut(b.Key, "-")
-		n, _ := strconv.ParseInt(size, 10, 64)
-		boxRows = append(boxRows, []Cell{text(BoxLabel(n, kind)), num(b.Count), money(-b.Amount)})
+		boxRows = append(boxRows, []Cell{text(BoxLabel(b.Size, b.Kind)), num(b.Count), money(b.Amount), money(-b.Discount)})
 		boxCount += b.Count
+		boxAmount += b.Amount
 	}
 	boxUsage := Table{
-		Columns: cols("盒型", 22.0, "盒數", 10.0, "優惠金額", 14.0),
+		Columns: cols("盒型", 22.0, "盒數", 10.0, "金額", 14.0, "優惠", 10.0),
 		Rows:    boxRows,
-		Total:   []Cell{text("合計"), num(boxCount), money(-summary.BoxDiscount)},
+		Total:   []Cell{text("合計"), num(boxCount), money(boxAmount), money(-summary.BoxDiscount)},
 	}
 
 	// ── 依日期：列出期間內每一天（沒有交易的日子為 0） ──
@@ -335,14 +378,16 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 		}
 		txnRows = append(txnRows, []Cell{
 			text(t.TxnNo), dateOf(t), text(timeOf(t)), text(status),
-			text(labels.channel(t.Channel)), text(labels.payment(t.Payment)), text(items),
-			num(t.ItemQty), money(t.Subtotal), money(-t.LineDiscount), money(-t.BoxDiscount), money(-t.OrderDiscount), money(t.Total),
+			text(labels.channel(t.Channel)), text(labels.paymentsText(&t)), text(items),
+			num(t.ItemQty), money(t.Subtotal), money(-t.LineDiscount), money(-t.BoxDiscount), money(-t.PairDiscount),
+			money(-t.OrderDiscount), money(t.Total),
 			text(t.RefNo), text(t.Note), text(t.Cashier), text(t.PosNo), edits, text(t.VoidReason),
 		})
 	}
 	txnsTable := Table{
 		Columns: cols("交易序號", 16.0, "日期", 14.0, "時間", 7.0, "狀態", 8.0, "銷售方式", 11.0, "付款方式", 17.0,
-			"品項", 48.0, "件數", 7.0, "原價", 10.0, "品項折扣", 10.0, "盒裝優惠", 10.0, "整筆折扣", 10.0, "應收", 10.0,
+			"品項", 48.0, "件數", 7.0, "原價", 10.0, "品項折扣", 10.0, "盒裝優惠", 10.0, "搭配優惠", 10.0, "整筆折扣", 10.0,
+			"應收", 10.0,
 			"百貨單號", 16.0, "備註", 20.0, "收銀員", 10.0, "機號", 6.0, "修改次數", 9.0, "刪除原因", 14.0),
 		Rows: txnRows,
 	}
@@ -359,7 +404,7 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 				comp = "是"
 			}
 			lineRows = append(lineRows, []Cell{
-				text(t.TxnNo), dateOf(t), text(timeOf(t)), text(labels.channel(t.Channel)), text(labels.payment(t.Payment)),
+				text(t.TxnNo), dateOf(t), text(timeOf(t)), text(labels.channel(t.Channel)), text(labels.paymentsText(&t)),
 				text(productCat[l.ProductID]), text(l.Name), money(l.UnitPrice), num(l.Qty), money(-l.Discount),
 				text(comp), money(l.LineTotal), text(combo),
 			})
@@ -372,15 +417,17 @@ func BuildReport(s *Store, from, to string, labels ExportLabels, now time.Time) 
 	}
 
 	return Report{
-		Info:      info,
-		Overview:  overview,
-		ByChannel: byChannel,
-		ByPayment: byPayment,
-		BoxUsage:  boxUsage,
-		ByDate:    byDate,
-		Products:  products,
-		Txns:      txnsTable,
-		Lines:     lines,
+		Info:       info,
+		Overview:   overview,
+		ByCheckout: byCheckout,
+		ByHour:     byHour,
+		ByChannel:  byChannel,
+		ByPayment:  byPayment,
+		BoxUsage:   boxUsage,
+		ByDate:     byDate,
+		Products:   products,
+		Txns:       txnsTable,
+		Lines:      lines,
 	}, nil
 }
 
@@ -486,6 +533,10 @@ func cellValue(c Cell, fm formats, total bool) (value any, style int, ok bool) {
 	}
 	switch c.Kind {
 	case CellText:
+		// 空字串寫成空白格（保留格式），與 Excel 自己輸入時相同，COUNTA 等函數不會把它算進去
+		if c.Text == "" {
+			return nil, pick(fm.text, fm.totalText), true
+		}
 		return c.Text, pick(fm.text, fm.totalText), true
 	case CellNum:
 		return c.Num, pick(fm.num, fm.totalNum), true
@@ -716,9 +767,11 @@ func writeWorkbook(r Report) ([]byte, error) {
 		title string
 		table Table
 	}{
+		{"結帳方式", r.ByCheckout},
+		{"盒裝銷售（6 入／12 入）", r.BoxUsage},
+		{"時段帳", r.ByHour},
 		{"依銷售方式", r.ByChannel},
 		{"依付款方式", r.ByPayment},
-		{"盒裝使用", r.BoxUsage},
 	} {
 		row++
 		if err := put(row, excelize.Cell{StyleID: fm.section, Value: sec.title}); err != nil {
@@ -733,6 +786,7 @@ func writeWorkbook(r Report) ([]byte, error) {
 		"※ 已刪除的交易不計入報表，只列在「交易明細」工作表（狀態為已刪除）。",
 		"※ 折扣以負數表示；原價加上各項折扣即為銷售金額。",
 		"※「商品銷售」與「品項明細」的金額為品項折扣後金額，未扣除盒裝優惠與整筆折扣。",
+		"※ 盒裝銷售的金額為盒內品項實收金額（盒價）；時段帳依結帳時間，查詢多天時為各天同一時段的合計。",
 	} {
 		if err := put(row, excelize.Cell{StyleID: fm.note, Value: note}); err != nil {
 			return nil, err

@@ -122,8 +122,13 @@ func TestUpgradeReplacesUntouchedV01SampleCatalog(t *testing.T) {
 			t.Fatalf("舊商品不應啟用：%+v", p)
 		}
 	}
-	if n := len(must(s.ListTransactions("2026-01-01", true))); n != 1 {
-		t.Fatalf("歷史交易：%d", n)
+	old := must(s.ListTransactions("2026-01-01", true))
+	if len(old) != 1 {
+		t.Fatalf("歷史交易：%d", len(old))
+	}
+	// 舊交易補上單一付款方式
+	if !slices.Equal(old[0].Payments, []PaymentPart{{Method: old[0].Payment, Amount: old[0].Total}}) {
+		t.Fatalf("舊交易付款方式：%+v", old[0].Payments)
 	}
 
 	// 店家改過的分類不會被替換
@@ -329,13 +334,20 @@ func TestCheckoutAppliesBoxPricingAndReportsUsage(t *testing.T) {
 		t.Fatalf("指定盒數：%+v", u)
 	}
 
+	// 盒裝規則的盒型都列出（12 入、6 入 × 綜合、全原味），沒賣的為 0；
+	// 金額為盒價（兩盒 $220 + $270），優惠合計等於盒裝優惠
 	sum := must(s.DailySummary("2026-12-03"))
-	var count int64
+	var keys []string
+	var count, amount, discount int64
 	for _, b := range sum.BoxUsage {
+		keys = append(keys, b.Key)
 		count += b.Count
+		amount += b.Amount
+		discount += b.Discount
 	}
-	if len(sum.BoxUsage) != 2 || count != 2 || sum.BoxDiscount != u.BoxDiscount {
-		t.Fatalf("盒裝使用：%+v", sum.BoxUsage)
+	if !slices.Equal(keys, []string{"12-mixed", "12-plain", "6-mixed", "6-plain"}) || count != 2 ||
+		amount != 220+270 || discount != u.BoxDiscount || sum.BoxDiscount != u.BoxDiscount {
+		t.Fatalf("盒裝銷售：%+v", sum.BoxUsage)
 	}
 
 	// 飲品規格與包材不參與盒裝
@@ -447,7 +459,9 @@ func TestUpgradeFillsShortNamesWithoutOverwriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(t, db, `UPDATE products SET name = '自訂甜甜圈' WHERE name = '抹茶甜甜圈';
-		 ALTER TABLE products DROP COLUMN short_name;`)
+		 ALTER TABLE products DROP COLUMN short_name;
+		 ALTER TABLE transactions DROP COLUMN payments_json;
+		 ALTER TABLE transactions DROP COLUMN pair_discount;`)
 	exec(t, db, "PRAGMA user_version = 2")
 	s = must(initStore(db))
 	short := func(name string) string { return findProduct(t, must(s.Catalog()), name).ShortName }
@@ -507,11 +521,170 @@ func TestPlainFlagIsFixedInCode(t *testing.T) {
 	}
 
 	// 舊版在設定中取消過原味：升級時補回
-	exec(t, s.db, "UPDATE products SET is_plain = 0")
+	exec(t, s.db, `UPDATE products SET is_plain = 0;
+		 UPDATE settings SET value = json_remove(value, '$.pairCategoryId', '$.pairDiscount') WHERE key = 'box_rules';
+		 ALTER TABLE transactions DROP COLUMN payments_json;
+		 ALTER TABLE transactions DROP COLUMN pair_discount;`)
 	exec(t, s.db, "PRAGMA user_version = 3")
 	s = must(initStore(s.db))
 	if !slices.Equal(plainNames(), []string{PlainDonut}) {
 		t.Fatalf("升級後原味：%v", plainNames())
+	}
+	// 升級時搭配優惠指向「期間限定」、每組 $15
+	rules := must(s.BoxRules())
+	var limitedID int64
+	for _, c := range must(s.Catalog()).Categories {
+		if c.Name == "期間限定" {
+			limitedID = c.ID
+		}
+	}
+	if rules.PairCategoryID == nil || *rules.PairCategoryID != limitedID || rules.PairDiscount != 15 {
+		t.Fatalf("升級後搭配優惠：%+v", rules)
+	}
+}
+
+func TestPairDiscountIsStoredAndReported(t *testing.T) {
+	s := openMem(t)
+	catalog := must(s.Catalog())
+	if len(must(s.PricingContext()).PairItems) == 0 {
+		t.Fatal("應有搭配優惠的期間限定商品")
+	}
+	lim := findProduct(t, catalog, "焦糖麋鹿")
+	latte := findProduct(t, catalog, "拿鐵")
+	var big Variant
+	for _, v := range latte.Variants {
+		if v.Size == "L" && v.Temp == "冰" {
+			big = v
+		}
+	}
+	d := OrderDraft{
+		Lines: []DraftLine{
+			{ProductID: lim.ID, Name: lim.Name, UnitPrice: lim.Price, Qty: 2},
+			{ProductID: latte.ID, Name: VariantName(latte.Name, big), UnitPrice: big.Price, Qty: 2},
+		},
+		Channel: "takeout",
+		Payment: "cash",
+	}
+	tx := must(s.Checkout(d, at(3, 10)))
+	if tx.PairDiscount != 30 || tx.Total != lim.Price*2+big.Price*2-30 {
+		t.Fatalf("搭配優惠：%+v", tx)
+	}
+	if got := must(s.GetTransaction(tx.ID)); got.PairDiscount != 30 {
+		t.Fatalf("讀回：%d", got.PairDiscount)
+	}
+	if sum := must(s.SummaryBetween(tx.BusinessDate, tx.BusinessDate)); sum.PairDiscount != 30 {
+		t.Fatalf("報表：%d", sum.PairDiscount)
+	}
+}
+
+func TestSummaryByCheckoutAndHour(t *testing.T) {
+	s := openMem(t)
+	order := func(channel, payment string, qty int64, h, m int) Transaction {
+		d := simpleDraft(t, s, qty)
+		d.Channel = channel
+		d.Payment = payment
+		return must(s.Checkout(d, time.Date(2026, 12, 5, h, m, 0, 0, time.Local)))
+	}
+	a := order("takeout", "cash", 1, 10, 5)
+	b := order("takeout", "cash", 2, 10, 59)
+	c := order("ubereats", "platform", 3, 11, 0)
+	e := order("foodpanda", "platform", 1, 14, 30)
+	f := order("takeout", "card", 1, 14, 45)
+	// 已刪除的不計入
+	v := order("takeout", "cash", 5, 14, 50)
+	must(s.VoidTransaction(v.ID, "測試", at(5, 15)))
+
+	sum := must(s.DailySummary("2026-12-05"))
+	wantCo := []CheckoutBucket{
+		{"card", "", 1, f.Total},
+		{"cash", "", 2, a.Total + b.Total},
+		{"platform", "foodpanda", 1, e.Total},
+		{"platform", "ubereats", 1, c.Total},
+	}
+	if !slices.Equal(sum.ByCheckout, wantCo) {
+		t.Fatalf("結帳方式：%+v", sum.ByCheckout)
+	}
+	wantHours := []HourBucket{
+		{10, 2, 3, a.Total + b.Total},
+		{11, 1, 3, c.Total},
+		{14, 2, 2, e.Total + f.Total},
+	}
+	if !slices.Equal(sum.ByHour, wantHours) {
+		t.Fatalf("時段帳：%+v", sum.ByHour)
+	}
+	var total int64
+	for _, h := range sum.ByHour {
+		total += h.Amount
+	}
+	if total != sum.Total {
+		t.Fatalf("時段帳合計 %d ≠ %d", total, sum.Total)
+	}
+}
+
+func TestSplitPaymentsAreStoredAndReportedPerMethod(t *testing.T) {
+	s := openMem(t)
+	pay := func(m string, a int64) PaymentPart { return PaymentPart{Method: m, Amount: a} }
+	one := must(s.Checkout(simpleDraft(t, s, 1), at(5, 10)))
+	d := simpleDraft(t, s, 2)
+	total := one.Total * 2
+	d.Payment = ""
+	d.Payments = []PaymentPart{pay("mall", 20), pay("cash", total-20)}
+	tx := must(s.Checkout(d, at(5, 11)))
+	if tx.Payment != "cash" || !slices.Equal(tx.Payments, d.Payments) ||
+		!slices.Equal(must(s.GetTransaction(tx.ID)).Payments, d.Payments) {
+		t.Fatalf("多種付款：%+v", tx)
+	}
+
+	// 合計不符 → 不入帳
+	d.Payments = []PaymentPart{pay("mall", 20), pay("cash", total)}
+	if _, err := s.Checkout(d, at(5, 11)); err == nil {
+		t.Fatal("合計不符應拒絕")
+	}
+
+	sum := must(s.DailySummary("2026-12-05"))
+	if want := []SummaryBucket{{"cash", 2, one.Total + total - 20}, {"mall", 1, 20}}; !slices.Equal(sum.ByPayment, want) {
+		t.Fatalf("付款方式：%+v", sum.ByPayment)
+	}
+	var co int64
+	for _, b := range sum.ByCheckout {
+		co += b.Amount
+	}
+	if co != sum.Total {
+		t.Fatalf("結帳方式合計 %d ≠ %d", co, sum.Total)
+	}
+
+	// 篩選與統計：含任一所選付款方式
+	q := func(payments ...string) TxnQuery {
+		return TxnQuery{From: "2026-12-05", To: "2026-12-05", Payments: payments, Limit: 100, WithFacets: true}
+	}
+	page := must(s.QueryTransactions(q("mall")))
+	if len(page.Items) != 1 || page.Items[0].ID != tx.ID {
+		t.Fatalf("篩選 mall：%+v", page.Items)
+	}
+	if n := must(s.QueryTransactions(q("cash"))).TotalCount; n != 2 {
+		t.Fatalf("篩選 cash：%d", n)
+	}
+	count := func(code string) int64 {
+		for _, c := range page.Facets.Payments {
+			if c.Code == code {
+				return c.Count
+			}
+		}
+		return -1
+	}
+	if count("cash") != 2 || count("mall") != 1 {
+		t.Fatalf("付款方式統計：%+v", page.Facets.Payments)
+	}
+
+	// 修改成單一付款方式
+	d = simpleDraft(t, s, 2)
+	d.Payment = "card"
+	u := must(s.UpdateTransaction(tx.ID, d, "付款方式輸入錯誤", at(5, 12)))
+	if !slices.Equal(u.Payments, []PaymentPart{pay("card", total)}) {
+		t.Fatalf("修改後：%+v", u.Payments)
+	}
+	if log := must(s.AuditLog(tx.ID)); len(log[1].Before.Payments) != 2 {
+		t.Fatalf("異動紀錄應保留修改前的付款：%+v", log[1].Before.Payments)
 	}
 }
 
@@ -817,5 +990,16 @@ func TestStoredJSONMatchesPreviousFormat(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("缺少 %s：%s", want, b)
 		}
+	}
+}
+
+func TestMarshalJSONFillsNilSlicesInsideMaps(t *testing.T) {
+	inner := map[string]any{"before": &Transaction{}}
+	b := must(MarshalJSON(map[string]any{"a": []any{inner}, "b": []int(nil)}))
+	if strings.Contains(string(b), "null") {
+		t.Fatalf("不應有 null：%s", b)
+	}
+	if _, ok := inner["before"].(*Transaction); !ok || inner["before"].(*Transaction).Payments != nil {
+		t.Fatal("不應改動呼叫端的資料")
 	}
 }

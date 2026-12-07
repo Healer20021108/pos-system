@@ -20,6 +20,8 @@
         <!-- 掛單提醒：提醒日期到了（或已過）的掛單，點了開啟提單清單 -->
         <button class="remind-pill" id="remind-pill" hidden><i data-icon="bell" data-size="16"></i><span id="remind-text"></span></button>
       </div>
+      <!-- 通知（結帳完成、復原、錯誤等）一律顯示在頂端列，不遮住點單區 -->
+      <div id="toast-root" aria-live="polite"></div>
       <div class="topbar-right">
         <div class="status">
           <div class="status-item"><span>今日</span><b id="status-today">—</b></div>
@@ -49,7 +51,7 @@
         <div class="order-lines" id="cart-wrap">
           <table class="cart-table" id="cart-table" hidden>
             <colgroup><col><col class="col-qty"><col class="col-unit"><col class="col-amt"></colgroup>
-            <thead><tr><th>品名</th><th class="num">數量</th><th class="num">單價</th><th class="num">金額</th></tr></thead>
+            <thead><tr><th>品名</th><th class="qty">數量</th><th class="num">單價</th><th class="num">金額</th></tr></thead>
             <tbody id="cart-body"></tbody>
           </table>
           <div class="cart-empty" id="cart-empty">
@@ -61,9 +63,12 @@
 
         <div class="order-foot">
           <div class="summary" id="summary">
+            <!-- 甜甜圈、夾心貝、蛋糕、期間限定的總顆數 -->
+            <div class="sum-row sum-pieces" id="sum-pieces" hidden><span>總顆數</span><span id="t-pieces">0</span></div>
             <div class="sum-row" id="sum-sub" hidden><span>小計</span><span id="t-sub">$0</span></div>
             <div id="sum-discounts"></div>
-            <button class="sum-row packing-tag" id="packing-tag" hidden></button>
+            <!-- 盒裝：目前的盒型與盒數、盒裝優惠（不放在品項表格裡，品項位置才不會跳動）；點一下開啟裝盒設定 -->
+            <button class="sum-row box-bar" id="box-bar" hidden></button>
           </div>
 
           <div class="keypad">
@@ -114,7 +119,6 @@
   </div>
 
   <div id="modal-root"></div>
-  <div id="toast-root" aria-live="polite"></div>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

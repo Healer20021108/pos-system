@@ -3,7 +3,7 @@
 import { h, money, minus, dollars, todayStr, weekday, componentsText } from './util.js';
 import { openModal, btn, reasonDialog, confirmDialog, toast } from './ui.js';
 import { api } from './api.js';
-import { CHANNELS, PAYMENTS, VOID_REASONS, label } from './config.js';
+import { CHANNELS, PAYMENTS, VOID_REASONS, label, paymentText } from './config.js';
 import { boxLabel, boxKeyLabel } from './boxes.js';
 import { icon } from './icons.js';
 import { state } from './store.js';
@@ -272,7 +272,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
       h('td', {}, t.txnNo.slice(-4), h('span', { class: 'items-sum' },
         ui.from === ui.to ? timeOf(t.createdAt) : `${t.businessDate.slice(5).replace('-', '/')} ${timeOf(t.createdAt)}`)),
       h('td', {}, itemsCell(t),
-        h('span', { class: 'items-sum' }, `${label(CHANNELS, t.channel)}・${label(PAYMENTS, t.payment)}`)),
+        h('span', { class: 'items-sum' }, `${label(CHANNELS, t.channel)}・${paymentText(t, { amounts: false })}`)),
       h('td', { class: 'num' }, money(t.itemQty)),
       h('td', { class: 'num' }, dollars(t.total)),
       h('td', { class: 'keep' },
@@ -453,7 +453,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
         voided ? h('div', { class: 'voided-box' }, `此交易已刪除（原因：${t.voidReason}），不計入日報表`) : null,
         h('div', { class: 'kv' },
           h('span', {}, '銷售方式'), h('div', {}, label(CHANNELS, t.channel)),
-          h('span', {}, '付款方式'), h('div', {}, label(PAYMENTS, t.payment)),
+          h('span', {}, '付款方式'), h('div', {}, paymentText(t)),
           h('span', {}, '收銀員'), h('div', {}, `${t.cashier}（機號 ${t.posNo}）`),
           t.refNo ? [h('span', {}, '百貨單號'), h('div', {}, t.refNo)] : null,
           t.note ? [h('span', {}, '備註'), h('div', {}, t.note)] : null,
@@ -464,6 +464,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
           h('span', {}, `原價 ${money(t.subtotal)}`),
           t.discountTotal ? h('span', { style: { color: 'var(--danger)' } }, `折扣 -${money(t.discountTotal)}`) : null,
           t.boxDiscount ? h('span', { class: 'muted' }, `（含盒裝優惠 ${money(t.boxDiscount)}）`) : null,
+          t.pairDiscount ? h('span', { class: 'muted' }, `（含期間限定搭配優惠 ${money(t.pairDiscount)}）`) : null,
           t.orderDiscount ? h('span', { class: 'muted' }, `（含整筆折扣 ${money(t.orderDiscount)}）`) : null,
           h('span', {}, '應收 ', h('b', {}, dollars(t.total))),
         ),
@@ -475,7 +476,7 @@ export function openHistory({ onEdit, tab = 'list' } = {}) {
             `　${a.cashier}`,
             a.reason ? `　原因：${a.reason}` : '',
             a.action === 'update' && a.before
-              ? h('div', { class: 'audit-before' }, `修改前：${itemsText(a.before)}　應收 ${dollars(a.before.total)}・${label(PAYMENTS, a.before.payment)}`)
+              ? h('div', { class: 'audit-before' }, `修改前：${itemsText(a.before)}　應收 ${dollars(a.before.total)}・${paymentText(a.before)}`)
               : null,
           )),
         ),
@@ -568,43 +569,81 @@ function boxesTable(t) {
 }
 
 function renderReport(s) {
-  const bucketTable = (rows, list) => h('table', { class: 'detail-lines' },
-    h('thead', {}, h('tr', {}, h('th', {}, '項目'), h('th', { class: 'num' }, '筆數'), h('th', { class: 'num' }, '金額'))),
-    h('tbody', {}, rows.length ? rows.map((b) => h('tr', {},
-      h('td', {}, label(list, b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
-    )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))),
+  const none = (n) => h('tr', {}, h('td', { colspan: n, class: 'muted' }, '無資料'));
+  const table = (heads, rows, foot) => h('table', { class: 'detail-lines' },
+    h('thead', {}, h('tr', {}, heads.map((x, i) => h('th', { class: i ? 'num' : '' }, x)))),
+    h('tbody', {}, rows.length ? rows : none(heads.length)),
+    rows.length && foot ? h('tfoot', {}, h('tr', {}, foot.map((x, i) => h('td', { class: i ? 'num' : '' }, x)))) : null,
   );
+  const pct = (n) => (s.total > 0 ? `${Math.round((n / s.total) * 1000) / 10}%` : '');
+  const card = (title, ...body) => h('div', { class: 'report-card' }, h('h4', {}, title), ...body);
+
+  // 結帳方式：依付款方式的順序；外送平台依平台分開
+  const order = (b) => PAYMENTS.findIndex((p) => p.code === b.payment) * 100 + Math.max(0, CHANNELS.findIndex((c) => c.code === b.channel));
+  const checkout = [...(s.byCheckout || [])].sort((a, b) => order(a) - order(b));
+  const checkoutCard = card('結帳方式',
+    table(['結帳方式', '筆數', '金額', '占比'],
+      checkout.map((b) => h('tr', {},
+        h('td', {}, b.channel ? label(CHANNELS, b.channel) : label(PAYMENTS, b.payment)),
+        h('td', { class: 'num' }, money(b.count)), h('td', { class: 'num' }, dollars(b.amount)), h('td', { class: 'num muted' }, pct(b.amount)))),
+      ['合計', money(s.txnCount), dollars(s.total), s.total > 0 ? '100%' : '']));
+
+  // 盒裝銷售：6 入／12 入 × 綜合／全原味（沒賣也列出）
+  const boxes = s.boxUsage || [];
+  const boxCard = card('盒裝銷售',
+    table(['盒型', '盒數', '金額', '優惠'],
+      boxes.map((b) => h('tr', {},
+        h('td', {}, boxKeyLabel(b.key)), h('td', { class: 'num' }, money(b.count)),
+        h('td', { class: 'num' }, dollars(b.amount)), h('td', { class: 'num save' }, b.discount ? `−${dollars(b.discount)}` : ''))),
+      ['合計', money(boxes.reduce((n, b) => n + b.count, 0)), dollars(boxes.reduce((n, b) => n + b.amount, 0)), s.boxDiscount ? `−${dollars(s.boxDiscount)}` : '']),
+    s.pairDiscount ? h('div', { class: 'pair-note' }, h('span', {}, '期間限定＋大杯飲品搭配優惠'), h('b', { class: 'save' }, `−${dollars(s.pairDiscount)}`)) : null,
+    h('div', { class: 'help', style: { marginTop: '8px' } }, '金額為盒內品項實收（盒價）；三入盒的盒費記在「包材 → 三入盒」品項中'));
+
+  // 時段帳：每小時結了幾筆、細項總個數、結帳總金額
+  const p2 = (n) => String(n).padStart(2, '0');
+  const hours = s.byHour || [];
+  const hourCard = card(s.endDate && s.endDate !== s.businessDate ? '時段帳（各天同一時段合計）' : '時段帳',
+    table(['時段', '筆數', '件數', '金額'],
+      hours.map((b) => h('tr', {},
+        h('td', {}, `${p2(b.hour)}:00–${p2(b.hour)}:59`), h('td', { class: 'num' }, money(b.count)),
+        h('td', { class: 'num' }, money(b.itemQty)), h('td', { class: 'num' }, dollars(b.amount)))),
+      ['合計', money(s.txnCount), money(s.itemQty), dollars(s.total)]));
+
+  // 多天的報表另列逐日筆數與金額（只列有交易的日期）
   const multiDay = s.endDate && s.endDate !== s.businessDate;
-  return h('div', { class: 'report' },
-    h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
-      h('div', { class: 'report-card' }, h('h4', {}, '依銷售方式'), bucketTable(s.byChannel, CHANNELS)),
-      h('div', { class: 'report-card' }, h('h4', {}, '依付款方式'), bucketTable(s.byPayment, PAYMENTS))),
-    h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
-      h('div', { class: 'report-card' },
-        h('h4', {}, `盒裝使用（盒裝優惠共 ${dollars(s.boxDiscount)}）`),
-        h('table', { class: 'detail-lines' },
-          h('thead', {}, h('tr', {}, h('th', {}, '盒型'), h('th', { class: 'num' }, '盒數'), h('th', { class: 'num' }, '優惠金額'))),
-          h('tbody', {}, s.boxUsage.length ? s.boxUsage.map((b) => h('tr', {},
-            h('td', {}, boxKeyLabel(b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
-          )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))),
-        ),
-        h('div', { class: 'help', style: { marginTop: '8px' } }, '三入盒的盒費記在「包材 → 三入盒」品項中')),
-      // 多天的報表另列逐日筆數與金額（只列有交易的日期）
-      multiDay ? h('div', { class: 'report-card' }, h('h4', {}, '依日期'),
-        h('table', { class: 'detail-lines' },
-          h('thead', {}, h('tr', {}, h('th', {}, '日期'), h('th', { class: 'num' }, '筆數'), h('th', { class: 'num' }, '金額'))),
-          h('tbody', {}, s.byDate.length ? s.byDate.map((b) => h('tr', {},
-            h('td', {}, shortDate(b.key)), h('td', { class: 'num' }, b.count), h('td', { class: 'num' }, dollars(b.amount)),
-          )) : h('tr', {}, h('td', { colspan: 3, class: 'muted' }, '無資料'))))) : null),
-    h('div', { class: 'report-card' },
-      h('h4', {}, `商品銷售排行（招待共 ${s.compQty} 件）`),
-      h('table', { class: 'detail-lines' },
-        h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, '品名'), h('th', { class: 'num' }, '數量'), h('th', { class: 'num' }, '招待'), h('th', { class: 'num' }, '金額'))),
-        h('tbody', {}, s.products.length ? s.products.map((p, i) => h('tr', {},
-          h('td', { class: 'muted' }, i + 1), h('td', {}, p.name), h('td', { class: 'num' }, p.qty),
-          h('td', { class: 'num' }, p.compQty || ''), h('td', { class: 'num' }, dollars(p.amount)),
-        )) : h('tr', {}, h('td', { colspan: 5, class: 'muted' }, '無資料'))),
-      ),
-    ),
-  );
+  const dateCard = multiDay ? card('依日期',
+    table(['日期', '筆數', '金額'],
+      s.byDate.map((b) => h('tr', {}, h('td', {}, shortDate(b.key)), h('td', { class: 'num' }, money(b.count)), h('td', { class: 'num' }, dollars(b.amount)))))) : null;
+
+  // 品項銷售數量：依分類（點單區的順序）分組，各分類有小計
+  const products = new Map(state.catalog.products.map((p) => [p.id, p]));
+  const cats = [...state.catalog.categories].sort((a, b) => a.sortOrder - b.sortOrder);
+  const groups = new Map();
+  for (const p of s.products) {
+    const catId = products.get(p.productId)?.categoryId;
+    const key = cats.some((c) => c.id === catId) ? catId : 'other';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const sortKey = (p) => products.get(p.productId)?.sortOrder ?? 1e9;
+  const itemRows = [...cats.map((c) => [c.id, c.name]), ['other', '其他']]
+    .filter(([id]) => groups.has(id))
+    .flatMap(([id, name]) => {
+      const list = groups.get(id).sort((a, b) => sortKey(a) - sortKey(b) || a.name.localeCompare(b.name));
+      return [
+        h('tr', { class: 'group-row' },
+          h('td', {}, name), h('td', { class: 'num' }, money(list.reduce((n, p) => n + p.qty, 0))),
+          h('td', { class: 'num' }, ''), h('td', { class: 'num' }, dollars(list.reduce((n, p) => n + p.amount, 0)))),
+        ...list.map((p) => h('tr', {},
+          h('td', { class: 'indent' }, p.name), h('td', { class: 'num' }, money(p.qty)),
+          h('td', { class: 'num muted' }, p.compQty || ''), h('td', { class: 'num' }, dollars(p.amount)))),
+      ];
+    });
+  const itemCard = card('品項銷售數量',
+    table(['品名', '數量', '招待', '金額'], itemRows,
+      ['合計', money(s.products.reduce((n, p) => n + p.qty, 0)), s.compQty || '', dollars(s.products.reduce((n, p) => n + p.amount, 0))]),
+    h('div', { class: 'help', style: { marginTop: '8px' } }, '金額為品項折扣後金額，未扣除盒裝優惠與整筆折扣'));
+
+  const col = (...cards) => h('div', { class: 'report-col' }, ...cards);
+  return h('div', { class: 'report' }, col(checkoutCard, boxCard), col(hourCard, dateCard), col(itemCard));
 }

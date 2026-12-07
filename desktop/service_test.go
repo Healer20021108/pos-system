@@ -194,3 +194,53 @@ func TestDailyBackupKeepsLatest30(t *testing.T) {
 		t.Fatal("其他檔案不應被刪除")
 	}
 }
+
+func TestSplitPaymentAndPairDealLikeTheUI(t *testing.T) {
+	s := newService(t, nil)
+	b := call(t, s, "bootstrap", `{}`)
+	if r := b["boxRules"].(map[string]any); r["pairCategoryId"] == nil || r["pairDiscount"] != float64(15) {
+		t.Fatalf("搭配優惠設定：%v", r)
+	}
+	var lim, latte map[string]any
+	for _, p := range b["catalog"].(map[string]any)["products"].([]any) {
+		switch p := p.(map[string]any); p["name"] {
+		case "焦糖麋鹿":
+			lim = p
+		case "拿鐵":
+			latte = p
+		}
+	}
+	var big map[string]any
+	for _, v := range latte["variants"].([]any) {
+		if v := v.(map[string]any); v["temp"] == "冰" && v["size"] == "L" {
+			big = v
+		}
+	}
+	total := 2*lim["price"].(float64) + 2*big["price"].(float64) - 30
+	// 與 ui/js/calc.js toDraft() 相同格式：結帳頁的付款明細送 payments，payment 為空
+	draft := fmt.Sprintf(`{"draft":{"lines":[
+		{"productId":%v,"name":"焦糖麋鹿","unitPrice":%v,"qty":2,"discount":0,"isComp":false,"comboSize":0,"components":[]},
+		{"productId":%v,"name":"拿鐵（冰・L）","unitPrice":%v,"qty":2,"discount":0,"isComp":false,"comboSize":0,"components":[]}],
+		"orderDiscount":0,"packing":{"mode":"auto","counts":[]},"channel":"takeout","payment":"",
+		"payments":[{"method":"mall","amount":20},{"method":"cash","amount":%v}],"refNo":"","note":""}}`,
+		lim["id"], lim["price"], latte["id"], big["price"], total-20)
+	tx := call(t, s, "checkout", draft)
+	if tx["pairDiscount"] != float64(30) || tx["total"] != total || tx["payment"] != "cash" {
+		t.Fatalf("結帳：%v", tx)
+	}
+	if p := tx["payments"].([]any); len(p) != 2 || p[0].(map[string]any)["method"] != "mall" {
+		t.Fatalf("付款明細：%v", p)
+	}
+
+	sum := call(t, s, "daily_summary", `{"date":"2026-12-03"}`)
+	if sum["pairDiscount"] != float64(30) || len(sum["byCheckout"].([]any)) != 2 || len(sum["byHour"].([]any)) != 1 ||
+		len(sum["boxUsage"].([]any)) != 4 {
+		t.Fatalf("報表：%v", sum)
+	}
+
+	// 合計不符時拒絕，錯誤訊息原樣顯示在畫面
+	bad := strings.Replace(draft, fmt.Sprintf(`"amount":%v}`, total-20), fmt.Sprintf(`"amount":%v}`, total), 1)
+	if _, err := s.Invoke("checkout", json.RawMessage(bad)); err == nil || !strings.Contains(err.Error(), "與應收金額") {
+		t.Fatalf("應拒絕：%v", err)
+	}
+}

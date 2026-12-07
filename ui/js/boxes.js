@@ -5,7 +5,7 @@
 // - 任何一盒若比散裝貴，以散裝價計
 // - 三入盒不打折：每個三入盒保留 3 顆以散裝價計
 // 自動模式找出總價最低（同價時盒數最少）的裝法；指定模式依指定盒數計算，其餘散裝。
-// 共用測試案例：crates/pos-core/tests/box_cases.json（ui/tests/boxes.test.mjs）
+// 共用測試案例：core/testdata/box_cases.json（ui/tests/boxes.test.mjs）
 
 /** @typedef {{ productId: number, name: string, price: number, plain: boolean }} Unit */
 
@@ -191,6 +191,30 @@ function buildPlan(best, types, plain, others, tier, reserve, threeBoxes) {
 export function boxLabel(b) {
   if (b.kind === 'three') return '三入盒（原價）';
   return `${b.size}入盒（${b.kind === 'plain' ? '全原味' : '綜合'}）`;
+}
+
+/** 盒子的簡短名稱，用在小計下方的「盒裝」列：12入綜合、6入全原味、三入盒 */
+export function boxShortLabel(b) {
+  if (b.kind === 'three') return '三入盒';
+  return `${b.size}入${b.kind === 'plain' ? '全原味' : '綜合'}`;
+}
+
+/**
+ * 依盒型合併計數，順序固定（大盒在前，同尺寸綜合在前，三入盒最後），
+ * 例如 ['12入綜合×1', '6入全原味×1', '三入盒×2']；沒有盒子時為空陣列
+ */
+export function boxCounts(boxes) {
+  const rank = (b) => (b.kind === 'three' ? 0 : b.size * 2 + (b.kind === 'plain' ? 0 : 1));
+  const groups = new Map();
+  for (const b of boxes) {
+    const key = `${b.size}-${b.kind}`;
+    const g = groups.get(key) || { box: b, count: 0 };
+    g.count += 1;
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .sort((a, b) => rank(b.box) - rank(a.box))
+    .map((g) => `${boxShortLabel(g.box)}×${g.count}`);
 }
 
 /** 日報表的盒子統計鍵值，例如 "12-mixed" */

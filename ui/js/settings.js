@@ -278,24 +278,30 @@ export function openSettings({ reload }) {
       h('option', { value: '' }, '（不使用）'),
       prods().filter((p) => !p.variants?.length).map((p) =>
         h('option', { value: String(p.id), selected: p.id === r.threeBoxProductId }, `${catName(p.categoryId)}｜${p.name}（${dollars(p.price)}）`)));
+    const pairCat = h('select', { class: 'input', onchange: markDirty },
+      h('option', { value: '' }, '（不使用）'),
+      state.catalog.categories.map((c) => h('option', { value: String(c.id), selected: c.id === r.pairCategoryId }, c.name)));
+    const pairAmt = num(r.pairDiscount ?? 15);
     async function save() {
       const n = (el) => Number(el.value);
-      const bad = [tier, ...rows.flatMap((x) => [x.price, x.plain])].find((el) => !Number.isInteger(n(el)) || n(el) < 0 || el.value.trim() === '');
+      const bad = [tier, ...rows.flatMap((x) => [x.price, x.plain]), pairAmt].find((el) => !Number.isInteger(n(el)) || n(el) < 0 || el.value.trim() === '');
       if (bad) { err.textContent = '價格請輸入 0 以上的整數'; bad.focus(); return; }
       try {
         await api.saveBoxRules({
           tierPrice: n(tier),
           boxes: rows.map((x) => ({ size: x.size, price: n(x.price), plainPrice: n(x.plain) })),
           threeBoxProductId: three.value ? Number(three.value) : null,
+          pairCategoryId: pairCat.value ? Number(pairCat.value) : null,
+          pairDiscount: n(pairAmt),
         });
         ui.dirty = false;
         await reload();
-        toast('盒裝價格已儲存', 'ok');
+        toast('盒裝價格與搭配優惠已儲存', 'ok');
         render();
       } catch (e) { err.textContent = e.message; }
     }
     return h('div', {},
-      h('h3', { style: { marginTop: 0 } }, '盒裝價格'),
+      h('h3', { style: { marginTop: 0 } }, '盒裝價格與搭配優惠'),
       h('div', { class: 'help', style: { marginBottom: '10px' } },
         '「可裝盒」分類的商品會自動套用最優惠的盒裝價格。綜合盒以基準價計，高於基準價的品項補差價、原味視同基準價；盒內全是原味時適用全原味價。'),
       h('div', { class: 'row' },
@@ -304,8 +310,13 @@ export function openSettings({ reload }) {
       rows.map((x) => h('div', { class: 'row' },
         h('div', { class: 'field' }, h('label', {}, `${x.size} 入盒：綜合價`), x.price),
         h('div', { class: 'field' }, h('label', {}, `${x.size} 入盒：全原味價`), x.plain))),
+      h('div', { class: 'row' },
+        h('div', { class: 'field', style: { flex: 2 } }, h('label', {}, '搭配優惠：此分類每顆可搭一杯大杯飲品折抵'), pairCat),
+        h('div', { class: 'field' }, h('label', {}, '每組折抵（元）'), pairAmt)),
+      h('div', { class: 'help', style: { marginBottom: '10px' } },
+        '例如期間限定配大杯（L）飲品，每組折 $15，無上限。與盒裝優惠不疊加，系統自動選對客人較划算的組合；打折、招待的品項與外送平台訂單不適用。'),
       err,
-      h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btn('儲存盒裝價格', 'btn-primary', save)),
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, btn('儲存盒裝價格與搭配優惠', 'btn-primary', save)),
     );
   }
 

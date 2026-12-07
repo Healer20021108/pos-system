@@ -4,7 +4,11 @@
 // 與前端交換的 JSON 一律使用 camelCase 欄位名稱。
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+)
 
 // Settings 系統設定（門市名稱、機號、收銀員）。
 type Settings struct {
@@ -114,7 +118,14 @@ type BoxRules struct {
 	Boxes     []BoxPrice `json:"boxes"`
 	// 代表「三入盒」的包材商品；購物車中的數量＝三入盒個數。
 	ThreeBoxProductID *int64 `json:"threeBoxProductId"`
+	// 搭配優惠的分類（期間限定）：每顆可搭一杯大杯飲品折抵 PairDiscount 元，無上限。
+	// 與盒裝優惠不疊加（系統自動選對客人較划算的組合）。nil 表示不使用。
+	PairCategoryID *int64 `json:"pairCategoryId"`
+	PairDiscount   int64  `json:"pairDiscount"`
 }
+
+// DefaultPairDiscount 搭配優惠每組折抵金額的預設值。
+const DefaultPairDiscount = 15
 
 func DefaultBoxRules() BoxRules {
 	return BoxRules{
@@ -123,7 +134,19 @@ func DefaultBoxRules() BoxRules {
 			{Size: 12, Price: 460, PlainPrice: 400},
 			{Size: 6, Price: 260, PlainPrice: 220},
 		},
+		PairDiscount: DefaultPairDiscount,
 	}
+}
+
+// UnmarshalJSON 沒有 pairDiscount 的舊設定視為預設金額。
+func (r *BoxRules) UnmarshalJSON(b []byte) error {
+	type plain BoxRules
+	v := plain{PairDiscount: DefaultPairDiscount}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*r = BoxRules(v)
+	return nil
 }
 
 // PackingMode 裝盒模式：auto 自動找出最優惠的裝法；manual 依指定的盒數計算，其餘散裝。
@@ -207,11 +230,19 @@ type OrderDraft struct {
 	Packing       Packing `json:"packing"`
 	// 銷售方式代碼，例如 takeout、ubereats、foodpanda。
 	Channel string `json:"channel"`
-	// 付款方式代碼，例如 cash、card、mall。
+	// 付款方式代碼，例如 cash、card、mall。只用一種付款方式時填這個即可。
 	Payment string `json:"payment"`
+	// 多種付款方式（例如點數折抵 20 + 現金 80）。有填時以這裡為準，各筆合計需等於應收金額。
+	Payments []PaymentPart `json:"payments"`
 	// 對應的百貨 POS 單號（選填，方便對帳）。
 	RefNo string `json:"refNo"`
 	Note  string `json:"note"`
+}
+
+// PaymentPart 一筆交易中的一種付款方式與金額。
+type PaymentPart struct {
+	Method string `json:"method"`
+	Amount int64  `json:"amount"`
 }
 
 // TxnLine 已計算金額的明細。
@@ -256,19 +287,24 @@ type Transaction struct {
 	UpdatedAt    string    `json:"updatedAt"`
 	Status       TxnStatus `json:"status"`
 	Channel      string    `json:"channel"`
-	Payment      string    `json:"payment"`
-	RefNo        string    `json:"refNo"`
-	Note         string    `json:"note"`
-	Cashier      string    `json:"cashier"`
-	PosNo        string    `json:"posNo"`
+	// 主要付款方式（金額最大的一種）。
+	Payment string `json:"payment"`
+	// 各付款方式與金額，合計等於應收金額。
+	Payments []PaymentPart `json:"payments"`
+	RefNo    string        `json:"refNo"`
+	Note     string        `json:"note"`
+	Cashier  string        `json:"cashier"`
+	PosNo    string        `json:"posNo"`
 	// 原價合計。
 	Subtotal int64 `json:"subtotal"`
 	// 各項折扣與招待合計（不含整筆折扣）。
 	LineDiscount int64 `json:"lineDiscount"`
 	// 盒裝優惠合計。
-	BoxDiscount   int64 `json:"boxDiscount"`
+	BoxDiscount int64 `json:"boxDiscount"`
+	// 搭配優惠（期間限定＋大杯飲品）合計。
+	PairDiscount  int64 `json:"pairDiscount"`
 	OrderDiscount int64 `json:"orderDiscount"`
-	// 全部折扣 = 各項折扣 + 盒裝優惠 + 整筆折扣。
+	// 全部折扣 = 各項折扣 + 盒裝優惠 + 搭配優惠 + 整筆折扣。
 	DiscountTotal int64 `json:"discountTotal"`
 	// 應收金額。
 	Total      int64       `json:"total"`
@@ -278,6 +314,14 @@ type Transaction struct {
 	Boxes      []BoxResult `json:"boxes"`
 	VoidReason string      `json:"voidReason"`
 	EditCount  int64       `json:"editCount"`
+}
+
+// PaymentParts 各付款方式與金額；舊資料沒有拆分時視為單一付款方式付清。
+func (t *Transaction) PaymentParts() []PaymentPart {
+	if len(t.Payments) == 0 {
+		return []PaymentPart{{Method: t.Payment, Amount: t.Total}}
+	}
+	return t.Payments
 }
 
 // AuditEntry 交易異動紀錄（建立、修改、刪除、還原）。
@@ -307,6 +351,67 @@ type ProductSales struct {
 	Amount    int64  `json:"amount"`
 }
 
+// PlatformPayment 付款方式代碼「外送平台」（與 ui/js/config.js 的 PAYMENTS 相同）。
+const PlatformPayment = "platform"
+
+// NoBoxDealChannels 不適用盒裝優惠的銷售方式（外送平台）：不論幾顆都以單點價計算。
+var NoBoxDealChannels = []string{"ubereats", "foodpanda"}
+
+// BoxDealApplies 這個銷售方式是否適用盒裝優惠（與期間限定搭配優惠）。
+func BoxDealApplies(channel string) bool {
+	return !slices.Contains(NoBoxDealChannels, strings.TrimSpace(channel))
+}
+
+// PairDrinkSize 搭配優惠的飲品尺寸（大杯）。
+const PairDrinkSize = "L"
+
+// VariantName 飲品規格的品名，例如「拿鐵（冰・L）」（與前端 store.js 的 variantName 相同）。
+func VariantName(name string, v Variant) string {
+	var spec []string
+	for _, x := range []string{v.Temp, v.Size} {
+		if x != "" {
+			spec = append(spec, x)
+		}
+	}
+	if len(spec) == 0 {
+		return name
+	}
+	return name + "（" + strings.Join(spec, "・") + "）"
+}
+
+// BoxSales 盒裝銷售統計。
+type BoxSales struct {
+	// 例如 12-mixed、6-plain、3-three。
+	Key  string `json:"key"`
+	Size int64  `json:"size"`
+	// mixed 綜合、plain 全原味、three 三入盒。
+	Kind string `json:"kind"`
+	// 盒數。
+	Count int64 `json:"count"`
+	// 盒內品項實收金額（盒價）。
+	Amount int64 `json:"amount"`
+	// 盒裝優惠金額。
+	Discount int64 `json:"discount"`
+}
+
+// CheckoutBucket 結帳方式統計：Channel 只在外送平台時有值（例如 ubereats）。
+type CheckoutBucket struct {
+	Payment string `json:"payment"`
+	Channel string `json:"channel"`
+	Count   int64  `json:"count"`
+	Amount  int64  `json:"amount"`
+}
+
+// HourBucket 時段帳：Hour 為 0–23（例如 14 表示 14:00–14:59）。
+type HourBucket struct {
+	Hour int64 `json:"hour"`
+	// 結帳筆數。
+	Count int64 `json:"count"`
+	// 細項總個數（件數）。
+	ItemQty int64 `json:"itemQty"`
+	Amount  int64 `json:"amount"`
+}
+
 // DailySummary 日報表（不含已刪除交易）。
 type DailySummary struct {
 	// 開始日期（單日報表即為該日）。
@@ -321,8 +426,14 @@ type DailySummary struct {
 	Total         int64  `json:"total"`
 	CompQty       int64  `json:"compQty"`
 	BoxDiscount   int64  `json:"boxDiscount"`
-	// 盒子使用數量：key 例如 12-mixed、6-plain、3-three；amount 為優惠金額。
-	BoxUsage []SummaryBucket `json:"boxUsage"`
+	// 搭配優惠（期間限定＋大杯飲品）合計。
+	PairDiscount int64 `json:"pairDiscount"`
+	// 盒裝銷售：盒裝規則中每種盒型的綜合／全原味都會列出（沒賣也是 0），三入盒有用到才列。
+	BoxUsage []BoxSales `json:"boxUsage"`
+	// 結帳方式：依付款方式；外送平台再依平台（銷售方式）分開。
+	ByCheckout []CheckoutBucket `json:"byCheckout"`
+	// 時段帳：依結帳時間的小時（多天時各天同一小時合計），只列出有交易的時段。
+	ByHour []HourBucket `json:"byHour"`
 	// 逐日統計：key 為營業日（YYYY-MM-DD），只列出有交易的日期。
 	ByDate    []SummaryBucket `json:"byDate"`
 	ByChannel []SummaryBucket `json:"byChannel"`

@@ -175,6 +175,7 @@ func insertSampleCatalog(s *Store) error {
 	}
 	rules := DefaultBoxRules()
 	rules.ThreeBoxProductID = &threeBox.ID
+	rules.PairCategoryID = &limited
 	_, err := s.SaveBoxRules(rules)
 	return err
 }

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -117,6 +118,20 @@ ALTER TABLE products ADD COLUMN short_name TEXT NOT NULL DEFAULT '';
 	`
 UPDATE products SET is_plain = 1
  WHERE name = '原味糖霜甜甜圈' AND NOT EXISTS (SELECT 1 FROM products WHERE is_plain = 1);
+`,
+	// 一筆交易可用多種付款方式；舊交易視為單一付款方式付清
+	`
+ALTER TABLE transactions ADD COLUMN payments_json TEXT NOT NULL DEFAULT '[]';
+UPDATE transactions SET payments_json = json_array(json_object('method', payment, 'amount', total));
+`,
+	// 期間限定＋大杯飲品搭配優惠：交易加欄位；既有的盒裝設定指向「期間限定」分類、每組折 $15
+	`
+ALTER TABLE transactions ADD COLUMN pair_discount INTEGER NOT NULL DEFAULT 0;
+UPDATE settings
+   SET value = json_set(value,
+       '$.pairCategoryId', (SELECT id FROM categories WHERE name = '期間限定' ORDER BY id LIMIT 1),
+       '$.pairDiscount', 15)
+ WHERE key = 'box_rules' AND json_type(value, '$.pairCategoryId') IS NULL;
 `,
 }
 
@@ -391,6 +406,18 @@ func (s *Store) SaveBoxRules(rules BoxRules) (BoxRules, error) {
 			return BoxRules{}, invalid("找不到指定的三入盒商品")
 		}
 	}
+	if id := rules.PairCategoryID; id != nil {
+		var exists bool
+		if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?)", *id).Scan(&exists); err != nil {
+			return BoxRules{}, dbErr(err)
+		}
+		if !exists {
+			return BoxRules{}, invalid("找不到搭配優惠的分類")
+		}
+	}
+	if rules.PairDiscount < 0 || rules.PairDiscount > MaxPrice {
+		return BoxRules{}, invalid("搭配優惠金額不正確")
+	}
 	rules.Boxes = slices.Clone(rules.Boxes)
 	sort.SliceStable(rules.Boxes, func(i, j int) bool { return rules.Boxes[i].Size > rules.Boxes[j].Size })
 	j, err := toJSON(rules)
@@ -404,7 +431,7 @@ func (s *Store) SaveBoxRules(rules BoxRules) (BoxRules, error) {
 	return s.BoxRules()
 }
 
-// PricingContext 盒裝計價需要的商品資訊：可裝盒分類中、無規格的商品。
+// PricingContext 盒裝計價需要的商品資訊：可裝盒分類中、無規格的商品；搭配優惠的期間限定與大杯飲品。
 func (s *Store) PricingContext() (PricingContext, error) {
 	catalog, err := s.Catalog()
 	if err != nil {
@@ -426,7 +453,19 @@ func (s *Store) PricingContext() (PricingContext, error) {
 	if err != nil {
 		return PricingContext{}, err
 	}
-	return PricingContext{Rules: rules, Boxable: boxable}, nil
+	pairItems := map[int64]bool{}
+	largeDrinks := map[DrinkKey]bool{}
+	for _, p := range catalog.Products {
+		if rules.PairCategoryID != nil && p.CategoryID == *rules.PairCategoryID && len(p.Variants) == 0 && p.ComboSize == 0 {
+			pairItems[p.ID] = true
+		}
+		for _, v := range p.Variants {
+			if v.Size == PairDrinkSize {
+				largeDrinks[DrinkKey{p.ID, VariantName(p.Name, v)}] = true
+			}
+		}
+	}
+	return PricingContext{Rules: rules, Boxable: boxable, PairItems: pairItems, LargeDrinks: largeDrinks}, nil
 }
 
 // ───────────────────────── 商品 ─────────────────────────
@@ -654,6 +693,10 @@ func (s *Store) Checkout(draft OrderDraft, now time.Time) (Transaction, error) {
 	if err != nil {
 		return Transaction{}, err
 	}
+	paymentsJSON, err := toJSON(c.Payments)
+	if err != nil {
+		return Transaction{}, err
+	}
 
 	var id int64
 	err = s.inTx(func(tx *sql.Tx) error {
@@ -665,15 +708,15 @@ func (s *Store) Checkout(draft OrderDraft, now time.Time) (Transaction, error) {
 		res, err := tx.Exec(`INSERT INTO transactions(txn_no, business_date, seq, created_at, updated_at, status,
 				channel, payment, ref_no, note, cashier, pos_no,
 				subtotal, line_discount, order_discount, discount_total, total, item_qty,
-				box_discount, packing_json, boxes_json)
+				box_discount, packing_json, boxes_json, payments_json, pair_discount)
 			 VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-				?17, ?18, ?19)`,
+				?17, ?18, ?19, ?20, ?21)`,
 			txnNo, businessDate, seq, nowS,
-			strings.TrimSpace(draft.Channel), strings.TrimSpace(draft.Payment),
+			strings.TrimSpace(draft.Channel), c.Payment,
 			strings.TrimSpace(draft.RefNo), strings.TrimSpace(draft.Note),
 			settings.Cashier, settings.PosNo,
 			c.Subtotal, c.LineDiscount, c.OrderDiscount, c.DiscountTotal, c.Total, c.ItemQty,
-			c.BoxDiscount, packingJSON, boxesJSON)
+			c.BoxDiscount, packingJSON, boxesJSON, paymentsJSON, c.PairDiscount)
 		if err != nil {
 			return err
 		}
@@ -753,7 +796,8 @@ func (s *Store) QueryTransactions(q TxnQuery) (TxnPage, error) {
 	}
 	list := func(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 	if len(q.Payments) > 0 {
-		wh = append(wh, "t.payment IN ("+list(len(q.Payments))+")")
+		wh = append(wh, `EXISTS (SELECT 1 FROM json_each(t.payments_json) p
+			WHERE json_extract(p.value, '$.method') IN (`+list(len(q.Payments))+"))")
 		for _, x := range q.Payments {
 			args = append(args, x)
 		}
@@ -868,7 +912,14 @@ func (s *Store) txnFacets(from, to string) (TxnFacets, error) {
 				return f, r.Scan(&f.Code, &f.Count)
 			})
 	}
-	payments, err := countBy("payment")
+	// 付款方式：一筆交易用了幾種就各算一次
+	payments, err := queryList(s.db, `SELECT json_extract(p.value, '$.method') AS m, COUNT(DISTINCT t.id)
+		 FROM transactions t, json_each(t.payments_json) p
+		 WHERE t.business_date BETWEEN ?1 AND ?2 AND t.status = 'completed' GROUP BY m ORDER BY m`,
+		[]any{from, to}, func(r *sql.Rows) (FacetCount, error) {
+			var f FacetCount
+			return f, r.Scan(&f.Code, &f.Count)
+		})
 	if err != nil {
 		return TxnFacets{}, err
 	}
@@ -913,17 +964,21 @@ func (s *Store) UpdateTransaction(id int64, draft OrderDraft, reason string, now
 	if err != nil {
 		return Transaction{}, err
 	}
+	paymentsJSON, err := toJSON(c.Payments)
+	if err != nil {
+		return Transaction{}, err
+	}
 	err = s.inTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE transactions SET updated_at=?2, channel=?3, payment=?4, ref_no=?5, note=?6,
 				subtotal=?7, line_discount=?8, order_discount=?9, discount_total=?10, total=?11,
-				item_qty=?12, box_discount=?13, packing_json=?14, boxes_json=?15,
-				edit_count = edit_count + 1
+				item_qty=?12, box_discount=?13, packing_json=?14, boxes_json=?15, payments_json=?16,
+				pair_discount=?17, edit_count = edit_count + 1
 			 WHERE id = ?1`,
 			id, nowS,
-			strings.TrimSpace(draft.Channel), strings.TrimSpace(draft.Payment),
+			strings.TrimSpace(draft.Channel), c.Payment,
 			strings.TrimSpace(draft.RefNo), strings.TrimSpace(draft.Note),
 			c.Subtotal, c.LineDiscount, c.OrderDiscount, c.DiscountTotal, c.Total,
-			c.ItemQty, c.BoxDiscount, packingJSON, boxesJSON); err != nil {
+			c.ItemQty, c.BoxDiscount, packingJSON, boxesJSON, paymentsJSON, c.PairDiscount); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("DELETE FROM transaction_lines WHERE txn_id = ?", id); err != nil {
@@ -1025,25 +1080,55 @@ func (s *Store) SummaryBetween(from, to string) (DailySummary, error) {
 	if err != nil {
 		return DailySummary{}, err
 	}
-	return summarize(from, to, all), nil
+	rules, err := s.BoxRules()
+	if err != nil {
+		return DailySummary{}, err
+	}
+	return summarize(from, to, all, rules), nil
 }
 
 // summarize 由期間內的全部交易（含已刪除）整理出報表。
-func summarize(from, to string, all []Transaction) DailySummary {
+func summarize(from, to string, all []Transaction, rules BoxRules) DailySummary {
 	sum := DailySummary{BusinessDate: from, EndDate: to}
 	type productKey struct {
 		id   int64
 		name string
 	}
+	// 盒型依大到小、綜合在前；規則中的盒型都先列出（沒賣也是 0）
 	type boxKey struct {
-		negSize int64
-		kind    string
+		negSize   int64
+		kindOrder int
 	}
+	kindOrder := func(k string) int {
+		switch k {
+		case "mixed":
+			return 0
+		case "plain":
+			return 1
+		}
+		return 2
+	}
+	type checkoutKey struct{ payment, channel string }
 	days := map[string]*SummaryBucket{}
 	channels := map[string]*SummaryBucket{}
 	payments := map[string]*SummaryBucket{}
 	products := map[productKey]*ProductSales{}
-	boxUsage := map[boxKey]*SummaryBucket{}
+	checkouts := map[checkoutKey]*CheckoutBucket{}
+	hours := map[int64]*HourBucket{}
+	boxUsage := map[boxKey]*BoxSales{}
+	boxEntry := func(size int64, kind string) *BoxSales {
+		k := boxKey{-size, kindOrder(kind)}
+		u, ok := boxUsage[k]
+		if !ok {
+			u = &BoxSales{Key: fmt.Sprintf("%d-%s", size, kind), Size: size, Kind: kind}
+			boxUsage[k] = u
+		}
+		return u
+	}
+	for _, b := range rules.Boxes {
+		boxEntry(b.Size, "mixed")
+		boxEntry(b.Size, "plain")
+	}
 	bucket := func(m map[string]*SummaryBucket, key string) *SummaryBucket {
 		b, ok := m[key]
 		if !ok {
@@ -1066,21 +1151,49 @@ func summarize(from, to string, all []Transaction) DailySummary {
 		sum.Subtotal += t.Subtotal
 		sum.DiscountTotal += t.DiscountTotal
 		sum.BoxDiscount += t.BoxDiscount
+		sum.PairDiscount += t.PairDiscount
 		sum.Total += t.Total
 		for _, b := range t.Boxes {
-			k := boxKey{-b.Size, b.Kind}
-			u, ok := boxUsage[k]
-			if !ok {
-				u = &SummaryBucket{Key: fmt.Sprintf("%d-%s", b.Size, b.Kind)}
-				boxUsage[k] = u
-			}
+			u := boxEntry(b.Size, b.Kind)
 			u.Count++
-			u.Amount += b.Discount
+			u.Amount += b.Price
+			u.Discount += b.Discount
 		}
-		for _, b := range []*SummaryBucket{bucket(channels, t.Channel), bucket(payments, t.Payment)} {
+		// 結帳方式與付款方式：一筆用多種付款時，金額依各方式拆開，筆數各算一次；
+		// 外送平台再依平台分開
+		for _, part := range t.PaymentParts() {
+			channel := ""
+			if part.Method == PlatformPayment {
+				channel = t.Channel
+			}
+			k := checkoutKey{part.Method, channel}
+			c, ok := checkouts[k]
+			if !ok {
+				c = &CheckoutBucket{Payment: part.Method, Channel: channel}
+				checkouts[k] = c
+			}
+			c.Count++
+			c.Amount += part.Amount
+			b := bucket(payments, part.Method)
 			b.Count++
-			b.Amount += t.Total
+			b.Amount += part.Amount
 		}
+		// 時段帳：created_at 為「YYYY-MM-DD HH:MM:SS」
+		if len(t.CreatedAt) >= 13 {
+			if hour, err := strconv.ParseInt(t.CreatedAt[11:13], 10, 64); err == nil {
+				h, ok := hours[hour]
+				if !ok {
+					h = &HourBucket{Hour: hour}
+					hours[hour] = h
+				}
+				h.Count++
+				h.ItemQty += t.ItemQty
+				h.Amount += t.Total
+			}
+		}
+		ch := bucket(channels, t.Channel)
+		ch.Count++
+		ch.Amount += t.Total
 		for _, l := range t.Lines {
 			k := productKey{l.ProductID, l.Name}
 			p, ok := products[k]
@@ -1130,11 +1243,36 @@ func summarize(from, to string, all []Transaction) DailySummary {
 		if boxKeys[i].negSize != boxKeys[j].negSize {
 			return boxKeys[i].negSize < boxKeys[j].negSize
 		}
-		return boxKeys[i].kind < boxKeys[j].kind
+		return boxKeys[i].kindOrder < boxKeys[j].kindOrder
 	})
-	sum.BoxUsage = make([]SummaryBucket, 0, len(boxKeys))
+	sum.BoxUsage = make([]BoxSales, 0, len(boxKeys))
 	for _, k := range boxKeys {
 		sum.BoxUsage = append(sum.BoxUsage, *boxUsage[k])
+	}
+
+	ckKeys := make([]checkoutKey, 0, len(checkouts))
+	for k := range checkouts {
+		ckKeys = append(ckKeys, k)
+	}
+	sort.Slice(ckKeys, func(i, j int) bool {
+		if ckKeys[i].payment != ckKeys[j].payment {
+			return ckKeys[i].payment < ckKeys[j].payment
+		}
+		return ckKeys[i].channel < ckKeys[j].channel
+	})
+	sum.ByCheckout = make([]CheckoutBucket, 0, len(ckKeys))
+	for _, k := range ckKeys {
+		sum.ByCheckout = append(sum.ByCheckout, *checkouts[k])
+	}
+
+	hourKeys := make([]int64, 0, len(hours))
+	for h := range hours {
+		hourKeys = append(hourKeys, h)
+	}
+	slices.Sort(hourKeys)
+	sum.ByHour = make([]HourBucket, 0, len(hourKeys))
+	for _, h := range hourKeys {
+		sum.ByHour = append(sum.ByHour, *hours[h])
 	}
 	return sum
 }
@@ -1240,14 +1378,16 @@ func scanLine(r *sql.Rows) (lineRow, error) {
 
 const txnCols = `id, txn_no, business_date, created_at, updated_at, status, channel, payment,
     ref_no, note, cashier, pos_no, subtotal, line_discount, order_discount, discount_total, total,
-    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json`
+    item_qty, void_reason, edit_count, box_discount, packing_json, boxes_json, payments_json,
+    pair_discount`
 
 func scanTxn(r *sql.Rows) (Transaction, error) {
 	var t Transaction
-	var status, packing, boxes string
+	var status, packing, boxes, payments string
 	if err := r.Scan(&t.ID, &t.TxnNo, &t.BusinessDate, &t.CreatedAt, &t.UpdatedAt, &status, &t.Channel, &t.Payment,
 		&t.RefNo, &t.Note, &t.Cashier, &t.PosNo, &t.Subtotal, &t.LineDiscount, &t.OrderDiscount, &t.DiscountTotal, &t.Total,
-		&t.ItemQty, &t.VoidReason, &t.EditCount, &t.BoxDiscount, &packing, &boxes); err != nil {
+		&t.ItemQty, &t.VoidReason, &t.EditCount, &t.BoxDiscount, &packing, &boxes, &payments,
+		&t.PairDiscount); err != nil {
 		return t, err
 	}
 	t.Status = parseStatus(status)
@@ -1256,6 +1396,9 @@ func scanTxn(r *sql.Rows) (Transaction, error) {
 	}
 	if json.Unmarshal([]byte(boxes), &t.Boxes) != nil {
 		t.Boxes = nil
+	}
+	if json.Unmarshal([]byte(payments), &t.Payments) != nil {
+		t.Payments = nil
 	}
 	return t, nil
 }

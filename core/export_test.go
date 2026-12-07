@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,22 @@ func sample(t *testing.T) *Store {
 	return s
 }
 
+func TestSplitPaymentText(t *testing.T) {
+	s := openMem(t)
+	d := exportDraft(t, s, "", "原味糖霜甜甜圈", 2)
+	d.Payments = []PaymentPart{{Method: "mall", Amount: 20}, {Method: "cash", Amount: 42*2 - 20}}
+	tx := must(s.Checkout(d, at30(1, 10)))
+	l := labels()
+	l.Payments["mall"] = "點數"
+	if got := l.paymentsText(&tx); got != "點數 $20、現金 $64" {
+		t.Fatalf("多種付款：%s", got)
+	}
+	one := must(s.Checkout(exportDraft(t, s, "card", "原味糖霜甜甜圈", 1), at30(1, 11)))
+	if got := l.paymentsText(&one); got != "信用卡" {
+		t.Fatalf("單一付款：%s", got)
+	}
+}
+
 func TestReportTables(t *testing.T) {
 	s := sample(t)
 	r := must(BuildReport(s, "2026-12-01", "2026-12-03", labels(), at30(4, 9)))
@@ -85,8 +102,25 @@ func TestReportTables(t *testing.T) {
 	for _, row := range r.ByPayment.Rows {
 		found = found || row[0] == text("信用卡")
 	}
-	if !found || r.BoxUsage.Rows[0][0] != text("6入盒（全原味）") {
-		t.Fatalf("付款方式或盒裝：%+v %+v", r.ByPayment.Rows, r.BoxUsage.Rows)
+	if !found {
+		t.Fatalf("付款方式：%+v", r.ByPayment.Rows)
+	}
+	// 盒裝銷售：規則中的盒型都列出，金額為盒價、優惠為負數
+	box := r.BoxUsage.Rows
+	if len(box) != 4 || box[0][0] != text("12入盒（綜合）") || box[0][1] != num(0) ||
+		!slices.Equal(box[3], []Cell{text("6入盒（全原味）"), num(1), money(220), money(-(42*6 - 220))}) {
+		t.Fatalf("盒裝銷售：%+v", box)
+	}
+	// 結帳方式與時段帳（已刪除的 16 點不列）
+	if len(r.ByCheckout.Rows) != 2 || r.ByCheckout.Rows[0][0] != text("信用卡") {
+		t.Fatalf("結帳方式：%+v", r.ByCheckout.Rows)
+	}
+	var hours []Cell
+	for _, row := range r.ByHour.Rows {
+		hours = append(hours, row[0])
+	}
+	if !slices.Equal(hours, []Cell{text("10:00–10:59"), text("15:00–15:59")}) || r.ByHour.Rows[0][2] != num(6) {
+		t.Fatalf("時段帳：%+v", r.ByHour.Rows)
 	}
 
 	// 商品銷售附分類
@@ -97,7 +131,7 @@ func TestReportTables(t *testing.T) {
 	// 交易明細含已刪除（由舊到新），品項明細不含
 	tx := r.Txns.Rows
 	if len(tx) != 3 || tx[0][0] != text("20261201-0001") || tx[2][3] != text("已刪除") || tx[2][5] != text("epay") ||
-		tx[2][18] != text("客人取消") || tx[1][14] != text("預訂") {
+		tx[2][19] != text("客人取消") || tx[1][15] != text("預訂") {
 		t.Fatalf("交易明細：%+v", tx)
 	}
 	if len(r.Lines.Rows) != 3 {
@@ -151,7 +185,7 @@ func TestWritesXLSXWithAllSheets(t *testing.T) {
 	}
 	// 凍結標題列、篩選、列印設定
 	sheet := readZip(t, b, "xl/worksheets/sheet4.xml")
-	for _, want := range []string{`state="frozen"`, `<autoFilter ref="$A$1:$S$4"`, `fitToPage="true"`, `orientation="landscape"`, `fitToHeight="0"`} {
+	for _, want := range []string{`state="frozen"`, `<autoFilter ref="$A$1:$T$4"`, `fitToPage="true"`, `orientation="landscape"`, `fitToHeight="0"`} {
 		if !strings.Contains(sheet, want) {
 			t.Errorf("交易明細缺少 %s", want)
 		}
