@@ -193,6 +193,30 @@ export function boxLabel(b) {
   return `${b.size}入盒（${b.kind === 'plain' ? '全原味' : '綜合'}）`;
 }
 
+/** 盒子的簡短名稱，用在小計下方的「盒裝」列：12入綜合、6入全原味、三入盒 */
+export function boxShortLabel(b) {
+  if (b.kind === 'three') return '三入盒';
+  return `${b.size}入${b.kind === 'plain' ? '全原味' : '綜合'}`;
+}
+
+/**
+ * 依盒型合併計數，順序固定（大盒在前，同尺寸綜合在前，三入盒最後），
+ * 例如 ['12入綜合×1', '6入全原味×1', '三入盒×2']；沒有盒子時為空陣列
+ */
+export function boxCounts(boxes) {
+  const rank = (b) => (b.kind === 'three' ? 0 : b.size * 2 + (b.kind === 'plain' ? 0 : 1));
+  const groups = new Map();
+  for (const b of boxes) {
+    const key = `${b.size}-${b.kind}`;
+    const g = groups.get(key) || { box: b, count: 0 };
+    g.count += 1;
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .sort((a, b) => rank(b.box) - rank(a.box))
+    .map((g) => `${boxShortLabel(g.box)}×${g.count}`);
+}
+
 /** 日報表的盒子統計鍵值，例如 "12-mixed" */
 export function boxKeyLabel(key) {
   const [size, kind] = key.split('-');
