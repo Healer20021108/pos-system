@@ -1,9 +1,10 @@
 // 畫面狀態與購物車操作。每次變更都會存到 localStorage，
 // 程式意外關閉後重新開啟，未結帳的內容會自動恢復。
 
-import { MAX_QTY, CHANNELS } from './config.js';
+import { MAX_QTY, CHANNELS, boxDealApplies } from './config.js';
 import { uid } from './util.js';
 import { computeCart, AUTO_PACKING } from './calc.js';
+import { PAIR_DRINK_SIZE, drinkKey } from './pairdeal.js';
 
 const CART_KEY = 'pos-cart-v1';
 const HELD_KEY = 'pos-held-v1';
@@ -71,22 +72,47 @@ export const productsOf = (catId) =>
   state.catalog.products.filter((p) => p.active && p.categoryId === catId);
 export const productColor = (p) => p.color || categoryById(p.categoryId)?.color || '#6b7280';
 
-/** 盒裝計價需要的商品資訊（與 Rust 端 Store::pricing_context 相同） */
+/** 盒裝與搭配優惠需要的商品資訊（與 Go 端 Store.PricingContext 相同） */
 export function pricingContext() {
   const cats = new Set(state.catalog.categories.filter((c) => c.boxable).map((c) => c.id));
   const boxable = new Map();
+  const pairItems = new Set();
+  const largeDrinks = new Set();
+  const pairCat = state.boxRules.pairCategoryId;
   let plainPrice = null;
   for (const p of state.catalog.products) {
-    if (!cats.has(p.categoryId) || p.variants?.length || p.comboSize > 0) continue;
+    for (const v of p.variants || []) if (v.size === PAIR_DRINK_SIZE) largeDrinks.add(drinkKey(p.id, variantName(p, v)));
+    if (p.variants?.length || p.comboSize > 0) continue;
+    if (pairCat != null && p.categoryId === pairCat) pairItems.add(p.id);
+    if (!cats.has(p.categoryId)) continue;
     boxable.set(p.id, !!p.isPlain);
     if (p.isPlain && p.active && plainPrice == null) plainPrice = p.price;
   }
-  return { rules: state.boxRules, boxable, plainPrice };
+  return { rules: state.boxRules, boxable, plainPrice, pairItems, largeDrinks };
 }
+
+/**
+ * 甜甜圈、夾心貝、蛋糕、期間限定（即「可裝盒」的分類）共幾顆，含打折與招待的品項。
+ * 回傳 { total, byCat: [[分類名稱, 顆數], ...] }，分類依排序。
+ */
+export function pieceCount(lines = state.lines) {
+  const cats = state.catalog.categories.filter((c) => c.boxable).sort((a, b) => a.sortOrder - b.sortOrder);
+  const by = new Map();
+  for (const l of lines) {
+    const p = productById(l.productId);
+    if (!p || p.comboSize > 0 || !cats.some((c) => c.id === p.categoryId)) continue;
+    by.set(p.categoryId, (by.get(p.categoryId) || 0) + l.qty);
+  }
+  const byCat = cats.filter((c) => by.has(c.id)).map((c) => [c.name, by.get(c.id)]);
+  return { total: byCat.reduce((s, [, n]) => s + n, 0), byCat };
+}
+
+/** 盒裝計價資訊；外送平台不適用盒裝優惠時為 null（全部以單點價計算） */
+const boxContext = (channel) => (boxDealApplies(channel) ? pricingContext() : null);
 
 /** 依目前狀態計算整筆金額（含盒裝優惠） */
 export const currentCart = (orderDiscount = state.orderDiscount) =>
-  computeCart(state.lines, orderDiscount, { packing: state.packing, ctx: pricingContext() });
+  computeCart(state.lines, orderDiscount, { packing: state.packing, ctx: boxContext(state.channel) });
 
 /** 飲品規格的品名，例如「拿鐵（冰・L）」 */
 export function variantName(p, v) {
@@ -354,7 +380,7 @@ export function loadHeld(order) {
 /** 掛單的金額與件數（以目前的價格規則計算） */
 export function heldSummary(order) {
   const c = computeCart(order.lines || [], order.orderDiscount, {
-    packing: order.packing?.mode ? order.packing : { ...AUTO_PACKING }, ctx: pricingContext(),
+    packing: order.packing?.mode ? order.packing : { ...AUTO_PACKING }, ctx: boxContext(order.channel || CHANNELS[0].code),
   });
   return { total: c.total, itemQty: c.itemQty };
 }
@@ -377,7 +403,7 @@ export function loadForEdit(t) {
     ? { mode: 'manual', counts: (t.packing.counts || []).map((c) => ({ ...c })) }
     : { ...AUTO_PACKING };
   state.channel = t.channel;
-  state.editing = { id: t.id, txnNo: t.txnNo, total: t.total, payment: t.payment, refNo: t.refNo, note: t.note };
+  state.editing = { id: t.id, txnNo: t.txnNo, total: t.total, payment: t.payment, payments: t.payments || [], refNo: t.refNo, note: t.note };
   state.selected = state.lines[0]?.uid ?? null;
   emit();
 }

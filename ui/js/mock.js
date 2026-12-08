@@ -1,13 +1,14 @@
-// 瀏覽器試用模式的假後端：資料存在 localStorage，規則與 Rust 端相同。
+// 瀏覽器試用模式的假後端：資料存在 localStorage，規則與 Go 端相同。
 // 正式使用請執行桌面程式，資料會存在本機 SQLite 資料庫。
 
 import { todayStr } from './util.js';
-import { plan, BoxError } from './boxes.js';
+import { BoxError } from './boxes.js';
+import { collectUnits, planWithPairs, PAIR_DRINK_SIZE, drinkKey } from './pairdeal.js';
 
 const KEY = 'pos-demo-db-v2';
 const MAX_QTY = 999;
 
-/** 門市菜單的預設簡稱（與 Rust 端 seed::SHORT_NAMES 相同） */
+/** 門市菜單的預設簡稱（與 Go 端 core.ShortNames 相同） */
 const SHORT_NAMES = {
   原味糖霜甜甜圈: '原味', 巧克力糖霜甜甜圈: '巧O', 抹茶甜甜圈: '抹O', 草莓糖霜甜甜圈: '草O',
   繽紛巧克力甜甜圈: '繽巧', 繽紛草莓甜甜圈: '繽草', 杏仁白巧克力甜甜圈: '杏仁', 花生糖霜甜甜圈: '花生',
@@ -16,19 +17,19 @@ const SHORT_NAMES = {
   香草糖霜蛋糕: '香草', 醇黑巧克力糖霜蛋糕: '巧蛋', 核桃巧克力蛋糕: '核桃', 靜岡抹茶蛋糕: '抹蛋',
 };
 
-/** 門市原有的甜甜圈（與 Rust 端 seed::DONUTS 相同）：品名固定不能修改；第一項是唯一的原味 */
+/** 門市原有的甜甜圈（與 Go 端 core.Donuts 相同）：品名固定不能修改；第一項是唯一的原味 */
 const DONUTS = [
   ['原味糖霜甜甜圈', 42], ['繽紛巧克力甜甜圈', 47], ['繽紛草莓甜甜圈', 47], ['海鹽焦糖甜甜圈', 47],
   ['杏仁白巧克力甜甜圈', 47], ['花生糖霜甜甜圈', 47], ['抹茶甜甜圈', 47], ['草莓糖霜甜甜圈', 47],
   ['巧克力糖霜甜甜圈', 47], ['肉桂糖甜甜圈', 47], ['可可餅乾甜甜圈', 57], ['榛果脆脆甜甜圈', 57],
 ];
 const PLAIN_DONUT = DONUTS[0][0];
-/** 門市原有的夾心貝、蛋糕（與 Rust 端 seed::SHELLS／CAKES 相同）：品名同樣固定 */
+/** 門市原有的夾心貝、蛋糕（與 Go 端 core.Shells／Cakes 相同）：品名同樣固定 */
 const SHELLS = [['微笑檸檬夾心貝', 57], ['紐約起士夾心貝', 57], ['糖霜草莓夾心貝', 57]];
 const CAKES = [['香草糖霜蛋糕', 47], ['醇黑巧克力糖霜蛋糕', 57], ['核桃巧克力蛋糕', 57], ['靜岡抹茶蛋糕', 57]];
 const isLockedName = (name) => [...DONUTS, ...SHELLS, ...CAKES].some(([n]) => n === name);
 
-/** 與 Rust 端 crates/pos-core/src/seed.rs 相同的門市菜單 */
+/** 與 Go 端 core/seed.go 相同的門市菜單 */
 function seed() {
   const cats = [
     ['甜甜圈', '#c0504d', true], ['夾心貝', '#d17a22', true], ['蛋糕', '#b8860b', true], ['期間限定', '#2e8b57', true],
@@ -72,6 +73,8 @@ function seed() {
       tierPrice: 47,
       boxes: [{ size: 12, price: 460, plainPrice: 400 }, { size: 6, price: 260, plainPrice: 220 }],
       threeBoxProductId: products.find((p) => p.name === '三入盒').id,
+      pairCategoryId: cats.find((c) => c.name === '期間限定')?.id ?? null,
+      pairDiscount: 15,
     },
     transactions: [], audit: [], nextId: 1000,
   };
@@ -82,12 +85,17 @@ function load() {
   let d;
   try { d = JSON.parse(localStorage.getItem(KEY)); } catch { d = null; }
   if (!d) return seed();
-  // 舊版試用資料沒有簡稱：名稱相符的商品補上預設簡稱（與 Rust 端升級相同）
+  // 舊版試用資料沒有簡稱：名稱相符的商品補上預設簡稱（與 Go 端升級相同）
   for (const p of d.products) if (p.shortName == null) p.shortName = SHORT_NAMES[p.name] || '';
   d.settings.shortNames = !!d.settings.shortNames;
-  // 原味由程式固定（與 Rust 端升級相同）：不小心取消過的補回
+  // 原味由程式固定（與 Go 端升級相同）：不小心取消過的補回
   if (!d.products.some((p) => p.isPlain)) for (const p of d.products) if (p.name === PLAIN_DONUT) p.isPlain = true;
   for (const p of d.products) p.nameLocked = isLockedName(p.name);
+  // 期間限定搭配優惠（與 Go 端升級相同）
+  if (d.boxRules.pairCategoryId === undefined) {
+    d.boxRules.pairCategoryId = d.categories.find((c) => c.name === '期間限定')?.id ?? null;
+    d.boxRules.pairDiscount = 15;
+  }
   return d;
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
@@ -100,7 +108,7 @@ function nowStr() {
 }
 const fail = (msg) => { throw msg; };
 
-/** 查詢區間檢查（同 Rust 端）：YYYY-MM-DD、開始不晚於結束、最多 366 天 */
+/** 查詢區間檢查（同 Go 端）：YYYY-MM-DD、開始不晚於結束、最多 366 天 */
 const MAX_RANGE_DAYS = 366;
 function checkRange(from, to) {
   const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`));
@@ -112,10 +120,13 @@ function checkRange(from, to) {
 }
 const sortByOrder = (a, b) => a.sortOrder - b.sortOrder || a.id - b.id;
 
+/** 不適用盒裝優惠的銷售方式（同 Go 端 core.NoBoxDealChannels） */
+const NO_BOX_DEAL_CHANNELS = ['ubereats', 'foodpanda'];
+
 function compute(d) {
   if (!d.lines?.length) fail('交易內容是空的，請先點選商品');
   if (!d.channel?.trim()) fail('請選擇銷售方式');
-  if (!d.payment?.trim()) fail('請選擇付款方式');
+  if (!d.payment?.trim() && !d.payments?.length) fail('請選擇付款方式');
   const lines = d.lines.map((l) => {
     const name = l.name.trim();
     if (!(l.qty >= 1 && l.qty <= MAX_QTY)) fail(`「${name}」數量需介於 1 到 ${MAX_QTY}`);
@@ -131,32 +142,63 @@ function compute(d) {
   const subtotal = lines.reduce((s, l) => s + l.gross, 0);
   const lineDiscount = lines.reduce((s, l) => s + l.discount, 0);
 
-  // 盒裝優惠（與 Rust 端 calc.rs 相同）
+  // 盒裝優惠（與 Go 端 core/calc.go 相同）
   const boxCats = new Set(db.categories.filter((c) => c.boxable).map((c) => c.id));
   const boxable = new Map(db.products
     .filter((p) => boxCats.has(p.categoryId) && !p.variants?.length && !p.comboSize)
     .map((p) => [p.id, !!p.isPlain]));
-  const units = [];
-  for (const l of lines) {
-    if (!boxable.has(l.productId) || l.isComp || l.discount > 0 || l.comboSize > 0) continue;
-    for (let i = 0; i < l.qty; i++) units.push({ productId: l.productId, name: l.name, price: l.unitPrice, plain: boxable.get(l.productId) });
-  }
+  const pairCat = db.boxRules.pairCategoryId;
+  const pairItems = new Set(db.products
+    .filter((p) => pairCat != null && p.categoryId === pairCat && !p.variants?.length && !p.comboSize).map((p) => p.id));
+  const largeDrinks = new Set(db.products.flatMap((p) => (p.variants || [])
+    .filter((v) => v.size === PAIR_DRINK_SIZE)
+    .map((v) => drinkKey(p.id, `${p.name}（${[v.temp, v.size].filter(Boolean).join('・')}）`))));
+  const boxDeal = !NO_BOX_DEAL_CHANNELS.includes(d.channel); // 外送平台不適用盒裝與搭配優惠
+  const groups = boxDeal ? collectUnits(lines, { boxable, pairItems, largeDrinks })
+    : { units: [], pairUnits: [], pairLoose: 0, drinks: 0 };
   const threeId = db.boxRules.threeBoxProductId;
-  const threeBoxes = lines.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
-  const packing = d.packing?.mode === 'manual' ? { mode: 'manual', counts: d.packing.counts || [] } : { mode: 'auto', counts: [] };
+  const threeBoxes = !boxDeal ? 0 : lines.filter((l) => l.productId === threeId).reduce((s, l) => s + l.qty, 0);
+  const packing = boxDeal && d.packing?.mode === 'manual' ? { mode: 'manual', counts: d.packing.counts || [] } : { mode: 'auto', counts: [] };
   let p;
-  try { p = plan(units, db.boxRules, packing, threeBoxes); } catch (e) { fail(e instanceof BoxError ? e.message : String(e)); }
+  let pairDiscount = 0;
+  try {
+    const r = planWithPairs(groups, db.boxRules, packing, threeBoxes);
+    p = r.plan;
+    pairDiscount = r.pairs * r.amount;
+  } catch (e) { fail(e instanceof BoxError ? e.message : String(e)); }
 
-  const afterLines = subtotal - lineDiscount - p.discount;
+  const afterLines = subtotal - lineDiscount - p.discount - pairDiscount;
   if (d.orderDiscount < 0 || d.orderDiscount > afterLines) fail('整筆折扣不正確');
+  const total = afterLines - d.orderDiscount;
+  const payments = splitPayments(d, total);
   return {
-    lines, subtotal, lineDiscount, boxDiscount: p.discount, orderDiscount: d.orderDiscount,
-    discountTotal: lineDiscount + p.discount + d.orderDiscount,
-    total: afterLines - d.orderDiscount,
+    payment: mainPayment(payments), payments,
+    lines, subtotal, lineDiscount, boxDiscount: p.discount, pairDiscount, orderDiscount: d.orderDiscount,
+    discountTotal: lineDiscount + p.discount + pairDiscount + d.orderDiscount,
+    total,
     itemQty: lines.reduce((s, l) => s + l.qty, 0),
     packing, boxes: p.boxes,
   };
 }
+
+/** 付款方式整理（同 Go 端 core/calc.go）：同一種合併；各筆大於 0 且合計等於應收金額 */
+function splitPayments(d, total) {
+  if (!d.payments?.length) return [{ method: d.payment.trim(), amount: total }];
+  const parts = [];
+  for (const p of d.payments) {
+    const method = (p.method || '').trim();
+    if (!method) fail('請選擇付款方式');
+    if (!Number.isInteger(p.amount) || p.amount < 0 || (p.amount === 0 && total > 0)) fail('付款金額需大於 0');
+    const x = parts.find((y) => y.method === method);
+    if (x) x.amount += p.amount; else parts.push({ method, amount: p.amount });
+  }
+  const paid = parts.reduce((s, p) => s + p.amount, 0);
+  if (paid !== total) fail(`付款金額合計 ${paid} 元與應收金額 ${total} 元不符`);
+  return total === 0 ? parts.slice(0, 1) : parts;
+}
+const mainPayment = (parts) => parts.reduce((b, p) => (!b || p.amount > b.amount ? p : b), null)?.method || '';
+/** 舊資料沒有拆分時視為單一付款方式付清 */
+const partsOf = (t) => (t.payments?.length ? t.payments : [{ method: t.payment, amount: t.total }]);
 
 function audit(t, action, reason, before) {
   db.audit.push({ id: nextId(), txnId: t.id, action, reason, at: nowStr(), cashier: db.settings.cashier, before: before ? clone(before) : null });
@@ -183,6 +225,8 @@ const handlers = {
   save_box_rules: ({ rules }) => {
     if (!(rules.tierPrice >= 1)) fail('基準價需大於 0');
     if (rules.threeBoxProductId != null && !db.products.some((p) => p.id === rules.threeBoxProductId)) fail('找不到指定的三入盒商品');
+    if (rules.pairCategoryId != null && !db.categories.some((c) => c.id === rules.pairCategoryId)) fail('找不到搭配優惠的分類');
+    if (!(Number.isInteger(rules.pairDiscount) && rules.pairDiscount >= 0)) fail('搭配優惠金額不正確');
     db.boxRules = { ...rules, boxes: [...rules.boxes].sort((a, b) => b.size - a.size) };
     return db.boxRules;
   },
@@ -237,7 +281,7 @@ const handlers = {
     const t = {
       id: nextId(), seq, txnNo: `${date.replaceAll('-', '')}-${String(seq).padStart(4, '0')}`,
       businessDate: date, createdAt: now, updatedAt: now, status: 'completed',
-      channel: draft.channel, payment: draft.payment, refNo: draft.refNo.trim(), note: draft.note.trim(),
+      channel: draft.channel, refNo: draft.refNo.trim(), note: draft.note.trim(),
       cashier: db.settings.cashier, posNo: db.settings.posNo, ...c, voidReason: '', editCount: 0,
     };
     db.transactions.push(t);
@@ -251,7 +295,7 @@ const handlers = {
       .filter((t) => t.businessDate >= from && t.businessDate <= to && (includeVoided || t.status === 'completed'))
       .sort((a, b) => b.businessDate.localeCompare(a.businessDate) || b.seq - a.seq);
   },
-  /** 交易紀錄分頁查詢（與 Rust 端 Store::query_transactions 相同的規則） */
+  /** 交易紀錄分頁查詢（與 Go 端 Store.QueryTransactions 相同的規則） */
   query_transactions: ({ query: q }) => {
     checkRange(q.from, q.to);
     const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
@@ -263,7 +307,7 @@ const handlers = {
     const inRange = db.transactions.filter((t) => t.businessDate >= q.from && t.businessDate <= q.to);
     const list = inRange
       .filter((t) => q.includeVoided || t.status === 'completed')
-      .filter((t) => !q.payments?.length || q.payments.includes(t.payment))
+      .filter((t) => !q.payments?.length || partsOf(t).some((p) => q.payments.includes(p.method)))
       .filter((t) => !q.channels?.length || q.channels.includes(t.channel))
       .filter((t) => !ids.size || t.lines.some((l) => hitQty(l) > 0 || ids.has(l.productId)))
       .filter((t) => !search || [t.txnNo, t.refNo, t.note || '', ...t.lines.map((l) => l.name)].some((x) => x.toLowerCase().includes(search)))
@@ -273,9 +317,9 @@ const handlers = {
     if (q.withFacets) {
       const products = new Map();
       const add = (id, name, n) => { const x = products.get(id) || { productId: id, name, qty: 0 }; x.qty += n; products.set(id, x); };
-      const count = (key) => {
+      const count = (keysOf) => {
         const m = new Map();
-        for (const t of inRange) if (t.status === 'completed') m.set(t[key], (m.get(t[key]) || 0) + 1);
+        for (const t of inRange) if (t.status === 'completed') for (const k of new Set(keysOf(t))) m.set(k, (m.get(k) || 0) + 1);
         return [...m].sort().map(([code, n]) => ({ code, count: n }));
       };
       for (const t of inRange) {
@@ -285,7 +329,7 @@ const handlers = {
           for (const c of l.components) add(c.productId, c.name, c.qty * l.qty * n);
         }
       }
-      facets = { products: [...products.values()].sort((a, b) => a.productId - b.productId), payments: count('payment'), channels: count('channel') };
+      facets = { products: [...products.values()].sort((a, b) => a.productId - b.productId), payments: count((t) => partsOf(t).map((p) => p.method)), channels: count((t) => [t.channel]) };
     }
     return {
       items: clone(list.slice(offset, offset + limit)),
@@ -302,7 +346,7 @@ const handlers = {
     const c = compute(draft);
     const before = clone(t);
     Object.assign(t, c, {
-      channel: draft.channel, payment: draft.payment, refNo: draft.refNo.trim(), note: draft.note.trim(),
+      channel: draft.channel, refNo: draft.refNo.trim(), note: draft.note.trim(),
       updatedAt: nowStr(), editCount: t.editCount + 1,
     });
     audit(t, 'update', reason.trim(), before);
@@ -348,9 +392,33 @@ const handlers = {
       return [...m.values()].sort((a, b) => a.key.localeCompare(b.key));
     };
     const prods = new Map();
+    // 盒裝銷售：規則中的盒型（大到小、綜合在前）都先列出，與 Go 端相同
+    const kindOrder = { mixed: 0, plain: 1 };
     const boxes = new Map();
+    const boxOf = (size, kind) => {
+      const key = `${size}-${kind}`;
+      if (!boxes.has(key)) boxes.set(key, { key, size, kind, count: 0, amount: 0, discount: 0 });
+      return boxes.get(key);
+    };
+    for (const r of [...db.boxRules.boxes].sort((a, b) => b.size - a.size)) { boxOf(r.size, 'mixed'); boxOf(r.size, 'plain'); }
+    const checkouts = new Map();
+    const byPayment = new Map();
+    const hours = new Map();
     let compQty = 0;
     for (const t of ok) {
+      // 結帳方式與付款方式：多種付款時金額依各方式拆開；外送平台依平台分開
+      for (const part of partsOf(t)) {
+        const channel = part.method === 'platform' ? t.channel : '';
+        const ck = `${part.method}|${channel}`;
+        const c = checkouts.get(ck) || { payment: part.method, channel, count: 0, amount: 0 };
+        c.count += 1; c.amount += part.amount; checkouts.set(ck, c);
+        const b = byPayment.get(part.method) || { key: part.method, count: 0, amount: 0 };
+        b.count += 1; b.amount += part.amount; byPayment.set(part.method, b);
+      }
+      // 時段帳
+      const hour = Number(t.createdAt.slice(11, 13));
+      const hb = hours.get(hour) || { hour, count: 0, itemQty: 0, amount: 0 };
+      hb.count += 1; hb.itemQty += t.itemQty; hb.amount += t.total; hours.set(hour, hb);
       for (const l of t.lines) {
         const k = `${l.productId}|${l.name}`;
         const p = prods.get(k) || { productId: l.productId, name: l.name, qty: 0, compQty: 0, amount: 0 };
@@ -359,19 +427,18 @@ const handlers = {
         prods.set(k, p);
       }
       for (const b of t.boxes || []) {
-        const key = `${b.size}-${b.kind}`;
-        const u = boxes.get(key) || { key, size: b.size, kind: b.kind, count: 0, amount: 0 };
-        u.count += 1; u.amount += b.discount;
-        boxes.set(key, u);
+        const u = boxOf(b.size, b.kind);
+        u.count += 1; u.amount += b.price; u.discount += b.discount;
       }
     }
-    const sum = (k) => ok.reduce((s, t) => s + t[k], 0);
+    const sum = (k) => ok.reduce((s, t) => s + (t[k] || 0), 0);
     return {
       businessDate: from, endDate: to, txnCount: ok.length, voidedCount: all.length - ok.length,
       itemQty: sum('itemQty'), subtotal: sum('subtotal'), discountTotal: sum('discountTotal'), total: sum('total'),
-      compQty, boxDiscount: sum('boxDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: bucket('payment'),
-      boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || a.kind.localeCompare(b.kind))
-        .map(({ key, count, amount }) => ({ key, count, amount })),
+      compQty, boxDiscount: sum('boxDiscount'), pairDiscount: sum('pairDiscount'), byDate: bucket('businessDate'), byChannel: bucket('channel'), byPayment: [...byPayment.values()].sort((a, b) => a.key.localeCompare(b.key)),
+      boxUsage: [...boxes.values()].sort((a, b) => b.size - a.size || (kindOrder[a.kind] ?? 2) - (kindOrder[b.kind] ?? 2)),
+      byCheckout: [...checkouts.values()].sort((a, b) => a.payment.localeCompare(b.payment) || a.channel.localeCompare(b.channel)),
+      byHour: [...hours.values()].sort((a, b) => a.hour - b.hour),
       products: [...prods.values()].sort((a, b) => b.qty - a.qty || b.amount - a.amount),
     };
   },

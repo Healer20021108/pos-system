@@ -4,6 +4,7 @@ import { h, money, dollars } from './util.js';
 import { openModal, btn } from './ui.js';
 import { icon } from './icons.js';
 import { computeLine, discountAmount, discountLabel, parseRate } from './calc.js';
+import { boxDealApplies } from './config.js';
 import { state, selectedLine, setLineDiscount, setOrderDiscount, currentCart, pricingContext } from './store.js';
 
 const RATE_QUICK = [95, 90, 85, 80, 75, 70, 50];
@@ -85,7 +86,7 @@ export function openDiscountDialog() {
         ),
         ui.target === 'line' && sel?.isComp
           ? h('div', { class: 'help', style: { color: 'var(--warn)' } }, '此品項目前是招待；設定折扣後會取消招待') : null,
-        ui.target === 'line' && sel && pricingContext().boxable.has(sel.productId)
+        ui.target === 'line' && sel && boxDealApplies(state.channel) && pricingContext().boxable.has(sel.productId)
           ? h('div', { class: 'help' }, '打折的品項不列入盒裝優惠（以折扣後的價格單獨計算）') : null,
         ui.target === 'order' && currentCart(null).boxDiscount
           ? h('div', { class: 'help' }, '整筆折扣以盒裝優惠後的金額計算') : null,

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "POS System",
+  "outputfilename": "pos-system",
+  "frontend:dir": "ui",
+  "frontend:install": "",
+  "frontend:build": "",
+  "wailsjsdir": "./build/wailsjs",
+  "author": {
+    "name": "healer20021108"
+  },
+  "info": {
+    "companyName": "healer20021108",
+    "productName": "POS System",
+    "productVersion": "0.3.0",
+    "copyright": "",
+    "comments": "POS 門市紀錄系統"
+  }
+}

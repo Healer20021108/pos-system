@@ -6,17 +6,23 @@ on:
 
 jobs:
   core:
-    name: Rust 核心測試
+    name: Go 核心測試
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
         with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy -p pos-core --all-targets -- -D warnings
-      - run: cargo test -p pos-core
+          go-version-file: go.mod
+      - name: 檢查格式
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下檔案未經 gofmt 格式化："
+            echo "$unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test ./...
 
   ui:
     name: 前端計價測試
